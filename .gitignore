@@ -1,0 +1,12 @@
+.DS_Store
+.env
+data/
+*.sqlite3
+*.db
+__pycache__/
+.pytest_cache/
+.venv/
+*.egg-info/
+node_modules/
+dist/
+coverage/
