@@ -99,7 +99,7 @@ describe('TimeEntryRow', () => {
   it('shows a project type badge for known account prefixes', () => {
     renderRow({
       project: {
-        ...entry.project,
+        ...entry.project!,
         account_code: 'DLSE123456',
         display_name: 'DLSE123456 - Support Customer'
       }

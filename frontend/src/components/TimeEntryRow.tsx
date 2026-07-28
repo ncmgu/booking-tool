@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, MouseEvent } from 'react';
 import ProjectCombobox from './ProjectCombobox';
 import RoughNotesInput from './RoughNotesInput';
 import ProjectBadge from './ProjectBadge';
@@ -23,6 +23,13 @@ interface TimeEntryRowProps {
   onDelete: (entryId: number) => Promise<void>;
 }
 
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    Boolean(target.closest('a, button, input, label, select, textarea, [role="button"]'))
+  );
+}
+
 export default function TimeEntryRow({
   entry,
   selected,
@@ -39,7 +46,7 @@ export default function TimeEntryRow({
   const [endValue, setEndValue] = useState(() =>
     entry.ended_at ? toDateTimeLocalValue(entry.ended_at, timezone) : ''
   );
-  const [project, setProject] = useState(entry.project.display_name);
+  const [project, setProject] = useState(entry.project?.display_name ?? '');
   const [roughNotes, setRoughNotes] = useState(entry.rough_notes);
   const [finalText, setFinalText] = useState(entry.final_text);
   const finalTextRef = useRef<HTMLTextAreaElement>(null);
@@ -47,7 +54,7 @@ export default function TimeEntryRow({
   useEffect(() => {
     setStartValue(toDateTimeLocalValue(entry.started_at, timezone));
     setEndValue(entry.ended_at ? toDateTimeLocalValue(entry.ended_at, timezone) : '');
-    setProject(entry.project.display_name);
+    setProject(entry.project?.display_name ?? '');
     setRoughNotes(entry.rough_notes);
     setFinalText(entry.final_text);
   }, [entry, timezone]);
@@ -100,14 +107,29 @@ export default function TimeEntryRow({
     void handleSave();
   }
 
+  function handleSummaryClick(event: MouseEvent<HTMLElement>) {
+    if (!entry.is_running && !isInteractiveTarget(event.target)) {
+      onToggleSelected(entry.id);
+    }
+  }
+
   const duration = entry.ended_at ? entry.duration_seconds : 0;
+  const projectDisplayName = entry.project?.display_name ?? 'No project selected';
   const timeLabel = entry.ended_at
     ? `${formatTime(entry.started_at, timezone)}-${formatTime(entry.ended_at, timezone)}`
     : `${formatTime(entry.started_at, timezone)}-running`;
 
   return (
-    <article className="rounded-lg border border-line bg-surface p-4" onKeyDown={handleRowKeyDown}>
-      <div className="grid gap-3 sm:grid-cols-[auto_11rem_1fr_auto] sm:items-start">
+    <article
+      className={`rounded-lg border bg-surface p-4 transition ${
+        selected ? 'border-accent/70 shadow-soft' : 'border-line'
+      }`}
+      onKeyDown={handleRowKeyDown}
+    >
+      <div
+        className="grid cursor-pointer gap-3 sm:grid-cols-[auto_11rem_1fr_auto] sm:items-start"
+        onClick={handleSummaryClick}
+      >
         <label className="flex items-center gap-2 pt-1 text-sm text-muted">
           <input
             className="h-4 w-4 accent-accent"
@@ -115,7 +137,7 @@ export default function TimeEntryRow({
             checked={selected}
             disabled={entry.is_running}
             onChange={() => onToggleSelected(entry.id)}
-            aria-label={`Select ${entry.project.display_name}`}
+            aria-label={`Select ${projectDisplayName}`}
           />
         </label>
         <div className="text-sm">
@@ -124,8 +146,8 @@ export default function TimeEntryRow({
         </div>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="truncate text-sm font-medium text-text">{entry.project.display_name}</p>
-            <ProjectBadge accountCode={entry.project.account_code} />
+            <p className="truncate text-sm font-medium text-text">{projectDisplayName}</p>
+            {entry.project ? <ProjectBadge accountCode={entry.project.account_code} /> : null}
             {entry.exported_at ? (
               <span className="rounded border border-line px-2 py-0.5 text-xs text-muted">exported</span>
             ) : (

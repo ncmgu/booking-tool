@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import ExportBar from './components/ExportBar';
 import KeyboardShortcuts from './components/KeyboardShortcuts';
 import OllamaStatus from './components/OllamaStatus';
+import SystemPromptPanel from './components/SystemPromptPanel';
 import TimerPanel from './components/TimerPanel';
 import TodayEntries from './components/TodayEntries';
 import {
@@ -17,13 +18,42 @@ import {
   getTimeEntries,
   startTimer,
   stopTimer,
+  updateSystemInstruction,
   updateEntry
 } from './lib/api';
 import type { EntryUpdatePayload, ManualEntryPayload } from './lib/types';
+import { waitForIcsDownloadAnimation } from './lib/exportAnimation';
 import { buildRoughNoteSuggestions } from './lib/roughNoteSuggestions';
 import { elapsedSecondsSince, roundDurationUpToSlot, subtractDescriptionBreaks, todayInZone } from './lib/time';
 
 const DEFAULT_TIMEZONE = 'Europe/Zurich';
+const SYSTEM_INSTRUCTION_STORAGE_KEY = 'booking-tool.systemInstruction';
+
+function readStoredSystemInstruction(): string {
+  if (typeof window === 'undefined') {
+    return '';
+  }
+  try {
+    return window.localStorage.getItem(SYSTEM_INSTRUCTION_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function writeStoredSystemInstruction(value: string) {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    if (value.trim()) {
+      window.localStorage.setItem(SYSTEM_INSTRUCTION_STORAGE_KEY, value);
+    } else {
+      window.localStorage.removeItem(SYSTEM_INSTRUCTION_STORAGE_KEY);
+    }
+  } catch {
+    // The prompt still works for the current page when storage is unavailable.
+  }
+}
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) {
@@ -56,6 +86,11 @@ export default function App() {
   const [isDeletingSelected, setIsDeletingSelected] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
+  const [systemInstruction, setSystemInstruction] = useState(readStoredSystemInstruction);
+  const [savedSystemInstruction, setSavedSystemInstruction] = useState('');
+  const [systemInstructionIsCustom, setSystemInstructionIsCustom] = useState(false);
+  const [isSavingSystemInstruction, setIsSavingSystemInstruction] = useState(false);
+  const [systemInstructionSaveError, setSystemInstructionSaveError] = useState<string | null>(null);
 
   const healthQuery = useQuery({
     queryKey: ['health'],
@@ -63,6 +98,7 @@ export default function App() {
     staleTime: 60_000
   });
   const timezone = healthQuery.data?.timezone ?? DEFAULT_TIMEZONE;
+  const hasSystemInstructionChanges = systemInstruction.trim() !== savedSystemInstruction.trim();
   const today = todayInZone(timezone);
 
   const entriesQuery = useQuery({
@@ -121,6 +157,15 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [activeEntry?.id]);
 
+  useEffect(() => {
+    if (!healthQuery.data) {
+      return;
+    }
+    setSavedSystemInstruction(healthQuery.data.system_instruction);
+    setSystemInstructionIsCustom(healthQuery.data.system_instruction_is_custom);
+    setSystemInstruction((current) => current || healthQuery.data.system_instruction);
+  }, [healthQuery.data]);
+
   async function refreshEntries() {
     await queryClient.invalidateQueries({ queryKey: ['time-entries'] });
     await queryClient.invalidateQueries({ queryKey: ['projects'] });
@@ -137,7 +182,7 @@ export default function App() {
     }
   }
 
-  async function handleStart(projectDisplayName: string, roughNotes: string) {
+  async function handleStart(projectDisplayName: string | null, roughNotes: string) {
     setIsBusy(true);
     setNotice(null);
     try {
@@ -156,7 +201,7 @@ export default function App() {
     }
     setGeneratingIds((current) => new Set(current).add(entryId));
     try {
-      await generateText(entryId);
+      await generateText(entryId, systemInstruction || undefined);
     } catch (error) {
       setNotice(`Text suggestion skipped: ${errorMessage(error)}`);
     } finally {
@@ -169,11 +214,13 @@ export default function App() {
     }
   }
 
-  async function handleStop(entryId: number, roughNotes: string) {
+  async function handleStop(entryId: number, projectDisplayName: string, roughNotes: string) {
     setIsBusy(true);
     setNotice(null);
     try {
-      const stopped = await runWithOverlapConfirmation((confirmOverlap) => stopTimer(entryId, roughNotes, confirmOverlap));
+      const stopped = await runWithOverlapConfirmation((confirmOverlap) =>
+        stopTimer(entryId, projectDisplayName, roughNotes, confirmOverlap)
+      );
       await refreshEntries();
       void generateForEntry(stopped.id, stopped.rough_notes);
     } catch (error) {
@@ -271,6 +318,7 @@ export default function App() {
     setNotice(null);
     try {
       const { blob, filename } = await exportEntries([...selectedIds]);
+      await waitForIcsDownloadAnimation();
       downloadCalendar(blob, filename);
       setSelectedIds(new Set());
       await refreshEntries();
@@ -295,6 +343,48 @@ export default function App() {
 
   function setAllSelected(selected: boolean) {
     setSelectedIds(selected ? new Set(completedEntries.map((entry) => entry.id)) : new Set());
+  }
+
+  function handleSystemInstructionChange(value: string) {
+    setSystemInstruction(value);
+    setSystemInstructionSaveError(null);
+    writeStoredSystemInstruction(value);
+  }
+
+  async function handleSystemInstructionSave(): Promise<boolean> {
+    setIsSavingSystemInstruction(true);
+    setSystemInstructionSaveError(null);
+    try {
+      const saved = await updateSystemInstruction(systemInstruction);
+      setSystemInstruction(saved.system_instruction);
+      setSavedSystemInstruction(saved.system_instruction);
+      setSystemInstructionIsCustom(saved.is_custom);
+      writeStoredSystemInstruction('');
+      void queryClient.invalidateQueries({ queryKey: ['health'] });
+      return true;
+    } catch (error) {
+      setSystemInstructionSaveError(errorMessage(error));
+      return false;
+    } finally {
+      setIsSavingSystemInstruction(false);
+    }
+  }
+
+  async function handleSystemInstructionReset() {
+    setIsSavingSystemInstruction(true);
+    setSystemInstructionSaveError(null);
+    try {
+      const saved = await updateSystemInstruction(null);
+      setSystemInstruction(saved.system_instruction);
+      setSavedSystemInstruction(saved.system_instruction);
+      setSystemInstructionIsCustom(saved.is_custom);
+      void queryClient.invalidateQueries({ queryKey: ['health'] });
+    } catch (error) {
+      setSystemInstructionSaveError(errorMessage(error));
+    } finally {
+      setIsSavingSystemInstruction(false);
+    }
+    writeStoredSystemInstruction('');
   }
 
   useEffect(() => {
@@ -337,6 +427,16 @@ export default function App() {
           </div>
           <div className="flex flex-wrap items-center gap-2 sm:justify-end">
             <KeyboardShortcuts />
+            <SystemPromptPanel
+              value={systemInstruction}
+              hasChanges={hasSystemInstructionChanges}
+              isCustom={systemInstructionIsCustom}
+              isSaving={isSavingSystemInstruction}
+              saveError={systemInstructionSaveError}
+              onChange={handleSystemInstructionChange}
+              onSave={handleSystemInstructionSave}
+              onReset={handleSystemInstructionReset}
+            />
             <OllamaStatus />
           </div>
         </header>

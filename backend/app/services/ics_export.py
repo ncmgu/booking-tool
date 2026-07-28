@@ -35,6 +35,8 @@ def build_calendar(entries: list[TimeEntry], *, timezone_name: str) -> bytes:
     for entry in entries:
         if entry.is_running or entry.ended_at is None:
             raise ExportError("Running entries cannot be exported.", "RUNNING_ENTRY")
+        if entry.project is None:
+            raise ExportError("Every selected entry needs a project before export.", "MISSING_PROJECT")
         if not entry.final_text.strip():
             raise ExportError("Every selected entry needs final booking text before export.", "MISSING_FINAL_TEXT")
 

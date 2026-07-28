@@ -15,9 +15,12 @@ from app.models.time_entry import TimeEntry
 from app.schemas.project import ProjectCreate, ProjectRead
 from app.schemas.time_entry import (
     ExportRequest,
+    GenerateTextRequest,
     HealthRead,
     ManualEntryRequest,
     OllamaStatus,
+    SystemInstructionRead,
+    SystemInstructionUpdate,
     TimeEntryRead,
     TimeEntryUpdate,
     TimerStartRequest,
@@ -25,6 +28,11 @@ from app.schemas.time_entry import (
 )
 from app.services.ics_export import ExportError, build_calendar
 from app.services.ollama import OllamaError, OllamaService
+from app.services.app_settings import (
+    get_effective_system_instruction,
+    has_custom_system_instruction,
+    save_system_instruction_override,
+)
 from app.services.projects import archive_project, get_or_create_project, list_project_suggestions
 from app.services.time_entries import (
     TimeEntryError,
@@ -61,8 +69,29 @@ def translate_value_error(exc: ValueError) -> HTTPException:
 
 
 @router.get("/health", response_model=HealthRead)
-def health(settings: Settings = Depends(get_app_settings)) -> HealthRead:
-    return HealthRead(status="ok", timezone=settings.app_timezone)
+def health(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> HealthRead:
+    return HealthRead(
+        status="ok",
+        timezone=settings.app_timezone,
+        system_instruction=get_effective_system_instruction(db, settings),
+        system_instruction_is_custom=has_custom_system_instruction(db),
+    )
+
+
+@router.put("/settings/system-instruction", response_model=SystemInstructionRead)
+def put_system_instruction(
+    payload: SystemInstructionUpdate,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+) -> SystemInstructionRead:
+    save_system_instruction_override(db, payload.system_instruction)
+    return SystemInstructionRead(
+        system_instruction=get_effective_system_instruction(db, settings),
+        is_custom=has_custom_system_instruction(db),
+    )
 
 
 @router.get("/ollama/status", response_model=OllamaStatus)
@@ -148,6 +177,7 @@ def stop_time_entry(entry_id: int, payload: TimerStopRequest, db: Session = Depe
         return stop_timer(
             db,
             entry=entry,
+            project_display_name=payload.project_display_name,
             rough_notes=payload.rough_notes,
             confirm_overlap=payload.confirm_overlap,
         )
@@ -190,16 +220,27 @@ def delete_time_entry(entry_id: int, db: Session = Depends(get_db)) -> Response:
 @router.post("/time-entries/{entry_id}/generate-text", response_model=TimeEntryRead)
 async def generate_text_for_entry(
     entry_id: int,
+    payload: GenerateTextRequest | None = None,
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
     service: OllamaService = Depends(get_ollama_service),
 ) -> TimeEntryRead:
     entry = get_entry(db, entry_id)
     if entry is None:
         raise api_error(404, "Time entry not found.", "NOT_FOUND")
+    if entry.project is None:
+        raise api_error(422, "Select a project before generating booking text.", "PROJECT_REQUIRED")
     try:
+        requested_instruction = payload.system_instruction if payload and payload.system_instruction else None
+        system_instruction = (
+            requested_instruction
+            if requested_instruction and requested_instruction.strip()
+            else get_effective_system_instruction(db, settings)
+        )
         generated = await service.generate_text(
             project_display_name=entry.project.display_name,
             rough_notes=entry.rough_notes,
+            system_instruction=system_instruction,
         )
     except OllamaError as exc:
         raise api_error(503, str(exc), "OLLAMA_ERROR") from exc

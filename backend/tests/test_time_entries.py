@@ -35,6 +35,56 @@ def test_timer_start_and_stop(client: TestClient) -> None:
     assert stopped["duration_seconds"] % 900 == 0
 
 
+def test_timer_can_start_without_project_and_requires_project_on_stop(client: TestClient) -> None:
+    start_response = client.post(
+        "/api/time-entries/start",
+        json={"project_display_name": None, "rough_notes": "investigating before project is known"},
+    )
+    assert start_response.status_code == 201
+    started = start_response.json()
+    assert started["is_running"] is True
+    assert started["project_id"] is None
+    assert started["project"] is None
+
+    rejected_stop = client.post(
+        f"/api/time-entries/{started['id']}/stop",
+        json={"rough_notes": "investigating before project is known"},
+    )
+    assert rejected_stop.status_code == 422
+    assert rejected_stop.json()["detail"]["code"] == "PROJECT_REQUIRED"
+
+    stop_response = client.post(
+        f"/api/time-entries/{started['id']}/stop",
+        json={
+            "project_display_name": PROJECT,
+            "rough_notes": "investigating before project is known",
+        },
+    )
+    assert stop_response.status_code == 200
+    stopped = stop_response.json()
+    assert stopped["is_running"] is False
+    assert stopped["project"]["display_name"] == PROJECT
+
+
+def test_timer_project_can_be_changed_when_stopping(client: TestClient) -> None:
+    start_response = client.post(
+        "/api/time-entries/start",
+        json={"project_display_name": PROJECT, "rough_notes": "started on wrong project"},
+    )
+    entry_id = start_response.json()["id"]
+
+    stop_response = client.post(
+        f"/api/time-entries/{entry_id}/stop",
+        json={
+            "project_display_name": "DLTG654321 - Internal Platform",
+            "rough_notes": "started on wrong project",
+        },
+    )
+
+    assert stop_response.status_code == 200
+    assert stop_response.json()["project"]["display_name"] == "DLTG654321 - Internal Platform"
+
+
 def test_timer_stop_rounds_up_to_next_15_minute_slot(client: TestClient, monkeypatch) -> None:
     moments = iter(
         [
@@ -59,6 +109,47 @@ def test_timer_stop_rounds_up_to_next_15_minute_slot(client: TestClient, monkeyp
     stopped = stop_response.json()
     assert stopped["started_at"] == "2026-07-22T08:00:00Z"
     assert stopped["ended_at"] == "2026-07-22T08:15:00Z"
+    assert stopped["duration_seconds"] == 900
+
+
+def test_timer_started_inside_existing_slot_books_from_next_free_slot(client: TestClient, monkeypatch) -> None:
+    first_response = client.post(
+        "/api/time-entries/manual",
+        json={
+            "project_display_name": PROJECT,
+            "started_at": "2026-07-22T06:30:00Z",
+            "ended_at": "2026-07-22T06:40:00Z",
+            "rough_notes": "first short task",
+        },
+    )
+    assert first_response.status_code == 201
+    assert first_response.json()["ended_at"] == "2026-07-22T06:45:00Z"
+
+    moments = iter(
+        [
+            datetime(2026, 7, 22, 6, 40, 0, tzinfo=timezone.utc),
+            datetime(2026, 7, 22, 7, 0, 0, tzinfo=timezone.utc),
+        ]
+    )
+    monkeypatch.setattr("app.services.time_entries.utcnow", lambda: next(moments))
+
+    start_response = client.post(
+        "/api/time-entries/start",
+        json={"project_display_name": "DLTG654321 - Internal Platform", "rough_notes": "follow-up task"},
+    )
+    assert start_response.status_code == 201
+    started = start_response.json()
+    assert started["started_at"] == "2026-07-22T06:45:00Z"
+
+    stop_response = client.post(
+        f"/api/time-entries/{started['id']}/stop",
+        json={"rough_notes": "follow-up task"},
+    )
+
+    assert stop_response.status_code == 200
+    stopped = stop_response.json()
+    assert stopped["started_at"] == "2026-07-22T06:45:00Z"
+    assert stopped["ended_at"] == "2026-07-22T07:00:00Z"
     assert stopped["duration_seconds"] == 900
 
 
@@ -200,7 +291,13 @@ def test_generate_text_uses_updated_rough_notes(client: TestClient) -> None:
         def __init__(self) -> None:
             self.calls: list[dict[str, str]] = []
 
-        async def generate_text(self, *, project_display_name: str, rough_notes: str) -> str:
+        async def generate_text(
+            self,
+            *,
+            project_display_name: str,
+            rough_notes: str,
+            system_instruction: str | None = None,
+        ) -> str:
             self.calls.append({"project_display_name": project_display_name, "rough_notes": rough_notes})
             return f"Generated text for: {rough_notes}"
 
@@ -230,9 +327,123 @@ def test_generate_text_uses_updated_rough_notes(client: TestClient) -> None:
     assert fake_service.calls == [{"project_display_name": PROJECT, "rough_notes": "new notes from edit"}]
 
 
+def test_generate_text_accepts_custom_system_instruction(client: TestClient) -> None:
+    class FakeOllamaService:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, str | None]] = []
+
+        async def generate_text(
+            self,
+            *,
+            project_display_name: str,
+            rough_notes: str,
+            system_instruction: str | None = None,
+        ) -> str:
+            self.calls.append(
+                {
+                    "project_display_name": project_display_name,
+                    "rough_notes": rough_notes,
+                    "system_instruction": system_instruction,
+                }
+            )
+            return "Generated custom text"
+
+    fake_service = FakeOllamaService()
+    app.dependency_overrides[get_ollama_service] = lambda: fake_service
+
+    create_response = client.post(
+        "/api/time-entries/manual",
+        json={
+            "project_display_name": PROJECT,
+            "started_at": "2026-07-22T08:00:00Z",
+            "ended_at": "2026-07-22T08:15:00Z",
+            "rough_notes": "custom prompt notes",
+        },
+    )
+
+    generate_response = client.post(
+        f"/api/time-entries/{create_response.json()['id']}/generate-text",
+        json={"system_instruction": "Write concise Swiss German-friendly booking text."},
+    )
+
+    assert generate_response.status_code == 200
+    assert generate_response.json()["final_text"] == "Generated custom text"
+    assert fake_service.calls == [
+        {
+            "project_display_name": PROJECT,
+            "rough_notes": "custom prompt notes",
+            "system_instruction": "Write concise Swiss German-friendly booking text.",
+        }
+    ]
+
+
+def test_generate_text_uses_saved_system_instruction(client: TestClient) -> None:
+    class FakeOllamaService:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, str | None]] = []
+
+        async def generate_text(
+            self,
+            *,
+            project_display_name: str,
+            rough_notes: str,
+            system_instruction: str | None = None,
+        ) -> str:
+            self.calls.append(
+                {
+                    "project_display_name": project_display_name,
+                    "rough_notes": rough_notes,
+                    "system_instruction": system_instruction,
+                }
+            )
+            return "Generated saved-prompt text"
+
+    fake_service = FakeOllamaService()
+    app.dependency_overrides[get_ollama_service] = lambda: fake_service
+
+    setting_response = client.put(
+        "/api/settings/system-instruction",
+        json={"system_instruction": "Use terse invoice-safe text."},
+    )
+    assert setting_response.status_code == 200
+    assert setting_response.json() == {
+        "system_instruction": "Use terse invoice-safe text.",
+        "is_custom": True,
+    }
+    assert client.get("/api/health").json()["system_instruction"] == "Use terse invoice-safe text."
+
+    create_response = client.post(
+        "/api/time-entries/manual",
+        json={
+            "project_display_name": PROJECT,
+            "started_at": "2026-07-22T08:00:00Z",
+            "ended_at": "2026-07-22T08:15:00Z",
+            "rough_notes": "saved prompt notes",
+        },
+    )
+
+    generate_response = client.post(f"/api/time-entries/{create_response.json()['id']}/generate-text")
+
+    assert generate_response.status_code == 200
+    assert generate_response.json()["final_text"] == "Generated saved-prompt text"
+    assert fake_service.calls == [
+        {
+            "project_display_name": PROJECT,
+            "rough_notes": "saved prompt notes",
+            "system_instruction": "Use terse invoice-safe text.",
+        }
+    ]
+
+
 def test_generate_text_removes_time_span_tags_from_provider_output(client: TestClient) -> None:
     class FakeOllamaService:
-        async def generate_text(self, *, project_display_name: str, rough_notes: str) -> str:
+        async def generate_text(
+            self,
+            *,
+            project_display_name: str,
+            rough_notes: str,
+            system_instruction: str | None = None,
+        ) -> str:
             return "Generated text [T08001200] [TITLE]"
 
     app.dependency_overrides[get_ollama_service] = lambda: FakeOllamaService()

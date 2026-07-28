@@ -13,7 +13,7 @@ class TimeEntry(Base):
     __tablename__ = "time_entries"
 
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
-    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="RESTRICT"), index=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="RESTRICT"), nullable=True, index=True)
     started_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
     ended_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True, index=True)
     rough_notes: Mapped[str] = mapped_column(Text, default="")
@@ -24,11 +24,10 @@ class TimeEntry(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
 
-    project: Mapped[Project] = relationship(back_populates="time_entries")
+    project: Mapped[Project | None] = relationship(back_populates="time_entries")
 
     @property
     def duration_seconds(self) -> int:
         end = self.ended_at or utcnow()
         seconds = int((ensure_utc(end) - ensure_utc(self.started_at)).total_seconds())
         return max(seconds, 0)
-

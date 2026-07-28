@@ -37,7 +37,12 @@ class FakeAsyncClient:
         return FakeResponse(self.response_text)
 
 
-def generate_with_fake_ollama(monkeypatch, response_text: str | list[str], rough_notes: str = "build the login page [P12001300]") -> str:
+def generate_with_fake_ollama(
+    monkeypatch,
+    response_text: str | list[str],
+    rough_notes: str = "build the login page [P12001300]",
+    system_instruction: str | None = None,
+) -> str:
     FakeAsyncClient.calls = []
     if isinstance(response_text, list):
         FakeAsyncClient.response_text = ""
@@ -51,6 +56,7 @@ def generate_with_fake_ollama(monkeypatch, response_text: str | list[str], rough
         service.generate_text(
             project_display_name="DLZH123456 - Example Customer",
             rough_notes=rough_notes,
+            system_instruction=system_instruction,
         )
     )
 
@@ -73,6 +79,19 @@ def test_generate_text_appends_missing_bracketed_tags(monkeypatch) -> None:
     result = generate_with_fake_ollama(monkeypatch, "Login-Seite erstellt")
 
     assert result == "Login-Seite erstellt [P12001300]"
+
+
+def test_generate_text_uses_custom_system_instruction(monkeypatch) -> None:
+    result = generate_with_fake_ollama(monkeypatch, "Login-Seite erstellt", system_instruction="Write short text.")
+
+    assert result == "Login-Seite erstellt [P12001300]"
+    payload = FakeAsyncClient.calls[0]["json"]
+    assert isinstance(payload, dict)
+    messages = payload["messages"]
+    assert isinstance(messages, list)
+    system_message = messages[0]
+    assert isinstance(system_message, dict)
+    assert str(system_message["content"]).startswith("Write short text.")
 
 
 def test_generate_text_removes_time_span_tags_but_preserves_other_brackets(monkeypatch) -> None:

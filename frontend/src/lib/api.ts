@@ -4,6 +4,7 @@ import type {
   ManualEntryPayload,
   OllamaStatus,
   Project,
+  SystemInstruction,
   TimeEntry
 } from './types';
 
@@ -96,6 +97,13 @@ export function getOllamaStatus(): Promise<OllamaStatus> {
   return request<OllamaStatus>('/api/ollama/status');
 }
 
+export function updateSystemInstruction(systemInstruction: string | null): Promise<SystemInstruction> {
+  return request<SystemInstruction>('/api/settings/system-instruction', {
+    method: 'PUT',
+    body: JSON.stringify({ system_instruction: systemInstruction })
+  });
+}
+
 export function getProjects(query: string): Promise<Project[]> {
   const params = query ? `?q=${encodeURIComponent(query)}` : '';
   return request<Project[]>(`/api/projects${params}`);
@@ -113,20 +121,27 @@ export function getAllTimeEntries(): Promise<TimeEntry[]> {
   return request<TimeEntry[]>('/api/time-entries');
 }
 
-export function startTimer(projectDisplayName: string, roughNotes: string): Promise<TimeEntry> {
+export function startTimer(projectDisplayName: string | null, roughNotes: string): Promise<TimeEntry> {
+  const cleanedProject = projectDisplayName?.trim() || null;
   return request<TimeEntry>('/api/time-entries/start', {
     method: 'POST',
     body: JSON.stringify({
-      project_display_name: projectDisplayName,
+      project_display_name: cleanedProject,
       rough_notes: roughNotes
     })
   });
 }
 
-export function stopTimer(entryId: number, roughNotes: string, confirmOverlap = false): Promise<TimeEntry> {
+export function stopTimer(
+  entryId: number,
+  projectDisplayName: string,
+  roughNotes: string,
+  confirmOverlap = false
+): Promise<TimeEntry> {
   return request<TimeEntry>(`/api/time-entries/${entryId}/stop`, {
     method: 'POST',
     body: JSON.stringify({
+      project_display_name: projectDisplayName.trim(),
       rough_notes: roughNotes,
       confirm_overlap: confirmOverlap
     })
@@ -155,8 +170,12 @@ export function deleteEntry(entryId: number): Promise<void> {
   return request<void>(`/api/time-entries/${entryId}`, { method: 'DELETE' });
 }
 
-export function generateText(entryId: number): Promise<TimeEntry> {
-  return request<TimeEntry>(`/api/time-entries/${entryId}/generate-text`, { method: 'POST' });
+export function generateText(entryId: number, systemInstruction?: string): Promise<TimeEntry> {
+  const trimmedInstruction = systemInstruction?.trim();
+  return request<TimeEntry>(`/api/time-entries/${entryId}/generate-text`, {
+    method: 'POST',
+    body: trimmedInstruction ? JSON.stringify({ system_instruction: systemInstruction }) : undefined
+  });
 }
 
 export async function exportEntries(entryIds: number[]): Promise<{ blob: Blob; filename: string }> {

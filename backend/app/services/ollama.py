@@ -59,7 +59,13 @@ class OllamaService:
             )
         return OllamaHealth(True, self.settings.ollama_model, True, "Ollama is ready.")
 
-    async def generate_text(self, *, project_display_name: str, rough_notes: str) -> str:
+    async def generate_text(
+        self,
+        *,
+        project_display_name: str,
+        rough_notes: str,
+        system_instruction: str | None = None,
+    ) -> str:
         if not rough_notes.strip():
             raise OllamaError("Add rough notes before generating booking text.")
 
@@ -76,15 +82,31 @@ class OllamaService:
                 if not BRACKETED_TEXT_PATTERN.sub("", line).strip():
                     generated_lines.append(self._remove_time_span_tags(line.strip()))
                     continue
-                generated_lines.append(await self._generate_single_text(project_display_name=project_display_name, rough_notes=line))
+                generated_lines.append(
+                    await self._generate_single_text(
+                        project_display_name=project_display_name,
+                        rough_notes=line,
+                        system_instruction=system_instruction,
+                    )
+                )
             return "\n".join(generated_lines)
 
         if self._should_preserve_line_without_generation(rough_notes):
             return self._remove_time_span_tags(rough_notes.strip())
 
-        return await self._generate_single_text(project_display_name=project_display_name, rough_notes=rough_notes)
+        return await self._generate_single_text(
+            project_display_name=project_display_name,
+            rough_notes=rough_notes,
+            system_instruction=system_instruction,
+        )
 
-    async def _generate_single_text(self, *, project_display_name: str, rough_notes: str) -> str:
+    async def _generate_single_text(
+        self,
+        *,
+        project_display_name: str,
+        rough_notes: str,
+        system_instruction: str | None = None,
+    ) -> str:
         if not rough_notes.strip():
             return ""
 
@@ -96,8 +118,13 @@ class OllamaService:
             f"Verbotene Begriffe, niemals in den finalen Text schreiben:\n{forbidden_text}\n\n"
             f"Rohnotiz:\n{masked_notes}"
         )
+        instruction = (
+            system_instruction.strip()
+            if system_instruction and system_instruction.strip()
+            else self.settings.system_instruction
+        )
         system_content = (
-            f"{self.settings.system_instruction}\n\n"
+            f"{instruction}\n\n"
             'Antworte nur als JSON mit diesem Schema: {"text": string}. '
             "Der Wert text enthaelt ausschliesslich den finalen Buchungstext."
         )

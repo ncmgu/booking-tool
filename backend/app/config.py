@@ -30,7 +30,7 @@ Rules:
 Example:
 Rough notes: build the login page [P12001300]
 Final text: Login-Seite erstellt [P12001300]
-"""
+"""§
 
 
 class Settings(BaseSettings):

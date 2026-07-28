@@ -74,4 +74,27 @@ describe('TodayEntries', () => {
     expect(screen.getByText('Total today')).toBeInTheDocument();
     expect(screen.getByText('30m')).toBeInTheDocument();
   });
+
+  it('selects an entry when its row summary is clicked', async () => {
+    const onToggleSelected = vi.fn();
+    render(
+      <TodayEntries
+        entries={[makeEntry(1)]}
+        totalSeconds={900}
+        selectedIds={new Set()}
+        generatingIds={new Set()}
+        timezone="Europe/Zurich"
+        roughNoteSuggestions={[]}
+        onToggleSelected={onToggleSelected}
+        onToggleAllSelected={vi.fn()}
+        onUpdate={vi.fn()}
+        onGenerate={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+
+    await userEvent.click(screen.getByText('tested export'));
+
+    expect(onToggleSelected).toHaveBeenCalledWith(1);
+  });
 });

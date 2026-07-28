@@ -10,8 +10,8 @@ import {
   formatDuration,
   formatTime,
   localDateTimeValueForDayMinute,
+  roundedBookingEnd,
   roundDateUpToSlot,
-  roundDurationUpToSlot,
   timeSpanTagFromDescription,
   todayInZone,
   toDateTimeLocalValue,
@@ -23,8 +23,8 @@ interface TimerPanelProps {
   timezone: string;
   isBusy: boolean;
   roughNoteSuggestions: string[];
-  onStart: (projectDisplayName: string, roughNotes: string) => Promise<void>;
-  onStop: (entryId: number, roughNotes: string) => Promise<void>;
+  onStart: (projectDisplayName: string | null, roughNotes: string) => Promise<void>;
+  onStop: (entryId: number, projectDisplayName: string, roughNotes: string) => Promise<void>;
   onDiscard: (entryId: number) => Promise<void>;
   onManualEntry: (payload: ManualEntryPayload) => Promise<void>;
 }
@@ -78,15 +78,17 @@ export default function TimerPanel({
 
   useEffect(() => {
     if (activeEntry) {
-      setProject(activeEntry.project.display_name);
+      setProject(activeEntry.project?.display_name ?? '');
       setRoughNotes(activeEntry.rough_notes);
     }
   }, [activeEntry?.id]);
 
   const canUseProject = isValidProjectDisplayName(project);
   const activeDuration = activeEntry ? elapsedSecondsSince(activeEntry.created_at, now) : 0;
-  const bookedDuration = activeEntry ? roundDurationUpToSlot(elapsedSecondsSince(activeEntry.started_at, now)) : 0;
-  const currentBookingEnd = activeEntry ? roundDateUpToSlot(now).toISOString() : null;
+  const currentBookingEndDate = activeEntry ? roundedBookingEnd(activeEntry.started_at, now) : null;
+  const bookedDuration =
+    activeEntry && currentBookingEndDate ? elapsedSecondsSince(activeEntry.started_at, currentBookingEndDate) : 0;
+  const currentBookingEnd = currentBookingEndDate ? currentBookingEndDate.toISOString() : null;
   const roughNoteTimeSpan = useMemo(() => timeSpanTagFromDescription(roughNotes), [roughNotes]);
 
   useEffect(() => {
@@ -101,17 +103,14 @@ export default function TimerPanel({
   }, [activeEntry, roughNoteTimeSpan?.tag, roughNoteTimeSpan?.startMinutes, roughNoteTimeSpan?.endMinutes, timezone]);
 
   async function handleStart() {
-    if (!canUseProject) {
-      return;
-    }
-    await onStart(project.trim(), roughNotes);
+    await onStart(project.trim() || null, roughNotes);
   }
 
   async function handleStop() {
-    if (!activeEntry) {
+    if (!activeEntry || !canUseProject) {
       return;
     }
-    await onStop(activeEntry.id, roughNotes);
+    await onStop(activeEntry.id, project.trim(), roughNotes);
     setRoughNotes('');
   }
 
@@ -149,9 +148,11 @@ export default function TimerPanel({
       if (event.code === 'KeyT') {
         event.preventDefault();
         if (activeEntry) {
-          void handleStop();
-        } else if (canUseProject) {
-          void onStart(project.trim(), roughNotes);
+          if (canUseProject) {
+            void handleStop();
+          }
+        } else {
+          void onStart(project.trim() || null, roughNotes);
         }
         return;
       }
@@ -198,10 +199,14 @@ export default function TimerPanel({
               {formatDuration(activeDuration)}
             </div>
             <div className="mt-4 space-y-1 text-sm text-muted">
-              <p className="flex flex-wrap items-center gap-2 text-text">
-                <span>{activeEntry.project.display_name}</span>
-                <ProjectBadge accountCode={activeEntry.project.account_code} />
-              </p>
+              {activeEntry.project ? (
+                <p className="flex flex-wrap items-center gap-2 text-text">
+                  <span>{activeEntry.project.display_name}</span>
+                  <ProjectBadge accountCode={activeEntry.project.account_code} />
+                </p>
+              ) : (
+                <p className="text-muted">No project selected</p>
+              )}
               <p>Started {formatDateTime(activeEntry.created_at, timezone)}</p>
               {currentBookingEnd ? (
                 <p>
@@ -215,7 +220,7 @@ export default function TimerPanel({
             <button
               className="button button-primary"
               type="button"
-              disabled={isBusy}
+              disabled={isBusy || !canUseProject}
               aria-keyshortcuts="Alt+T"
               onClick={handleStop}
             >
@@ -231,13 +236,20 @@ export default function TimerPanel({
             </button>
           </div>
         </div>
-        <div className="mt-6">
-            <RoughNotesInput
-              value={roughNotes}
-              onChange={setRoughNotes}
-              inputRef={notesRef}
-              suggestions={roughNoteSuggestions}
-              placeholder="Notes for this entry."
+        <div className="mt-6 grid gap-4 md:grid-cols-[minmax(15rem,0.85fr)_minmax(20rem,1.15fr)] md:items-start">
+          <ProjectCombobox
+            value={project}
+            onChange={setProject}
+            onSelect={() => notesRef.current?.focus()}
+            inputId="active-timer-project"
+            inputRef={projectRef}
+          />
+          <RoughNotesInput
+            value={roughNotes}
+            onChange={setRoughNotes}
+            inputRef={notesRef}
+            suggestions={roughNoteSuggestions}
+            placeholder="Notes for this entry."
           />
         </div>
       </section>
@@ -267,7 +279,7 @@ export default function TimerPanel({
           <button
             className="button button-primary w-full"
             type="button"
-            disabled={isBusy || !canUseProject}
+            disabled={isBusy}
               aria-keyshortcuts="Alt+T"
             onClick={handleStart}
           >

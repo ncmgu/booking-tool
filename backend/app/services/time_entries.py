@@ -139,13 +139,60 @@ def ensure_no_overlap(
         raise TimeEntryError("This entry overlaps another saved entry.", "OVERLAP")
 
 
-def start_timer(db: Session, *, project_display_name: str, rough_notes: str) -> TimeEntry:
-    if get_active_entry(db) is not None:
-        raise TimeEntryError("A timer is already running.", "TIMER_ALREADY_RUNNING")
+def entries_covering_moment(
+    db: Session,
+    *,
+    moment: datetime,
+    exclude_entry_id: int | None = None,
+) -> list[TimeEntry]:
+    moment_utc = ensure_utc(moment)
+    query = base_entry_query().where(
+        TimeEntry.is_running.is_(False),
+        TimeEntry.ended_at.is_not(None),
+        TimeEntry.started_at <= moment_utc,
+        TimeEntry.ended_at > moment_utc,
+    )
+    if exclude_entry_id is not None:
+        query = query.where(TimeEntry.id != exclude_entry_id)
+    return list(db.scalars(query).all())
+
+
+def advance_to_uncovered_slot(
+    db: Session,
+    *,
+    started_at: datetime,
+    exclude_entry_id: int | None = None,
+) -> datetime:
+    candidate = ensure_utc(started_at)
+    while True:
+        covering_entries = entries_covering_moment(db, moment=candidate, exclude_entry_id=exclude_entry_id)
+        next_start = max((ensure_utc(entry.ended_at) for entry in covering_entries if entry.ended_at), default=None)
+        if next_start is None or next_start <= candidate:
+            return candidate
+        candidate = next_start
+
+
+def project_for_optional_display_name(db: Session, project_display_name: str | None) -> Project | None:
+    if project_display_name is None or not project_display_name.strip():
+        return None
     project = get_or_create_project(db, project_display_name)
     mark_project_used(project)
+    return project
+
+
+def require_entry_project(entry: TimeEntry, project: Project | None = None) -> Project:
+    selected_project = project or entry.project
+    if selected_project is None:
+        raise TimeEntryError("Select a project before stopping the timer.", "PROJECT_REQUIRED")
+    return selected_project
+
+
+def start_timer(db: Session, *, project_display_name: str | None, rough_notes: str) -> TimeEntry:
+    if get_active_entry(db) is not None:
+        raise TimeEntryError("A timer is already running.", "TIMER_ALREADY_RUNNING")
+    project = project_for_optional_display_name(db, project_display_name)
     now = utcnow()
-    started_at = floor_to_slot(now)
+    started_at = advance_to_uncovered_slot(db, started_at=floor_to_slot(now))
     entry = TimeEntry(
         project=project,
         started_at=started_at,
@@ -167,6 +214,7 @@ def stop_timer(
     db: Session,
     *,
     entry: TimeEntry,
+    project_display_name: str | None,
     rough_notes: str | None,
     confirm_overlap: bool = False,
 ) -> TimeEntry:
@@ -174,8 +222,12 @@ def stop_timer(
         raise TimeEntryError("This timer has already been stopped.", "TIMER_NOT_RUNNING")
     now = utcnow()
     new_notes = entry.rough_notes if rough_notes is None else rough_notes
-    validate_time_range(entry.started_at, now)
+    project = require_entry_project(entry, project_for_optional_display_name(db, project_display_name))
+    validate_time_range(min(ensure_utc(entry.started_at), ensure_utc(entry.created_at)), now)
     rounded_start, rounded_end = round_range_to_slots(entry.started_at, now)
+    rounded_start = advance_to_uncovered_slot(db, started_at=rounded_start, exclude_entry_id=entry.id)
+    if rounded_end <= rounded_start:
+        rounded_end = rounded_start + timedelta(seconds=ROUNDING_SLOT_SECONDS)
     ensure_no_overlap(
         db,
         started_at=rounded_start,
@@ -185,12 +237,13 @@ def stop_timer(
     )
     entry.started_at = rounded_start
     entry.ended_at = rounded_end
+    entry.project = project
     entry.rough_notes = new_notes
     if not entry.final_text.strip():
         entry.final_text = clean_final_text(new_notes)
     entry.is_running = False
     entry.updated_at = now
-    mark_project_used(entry.project)
+    mark_project_used(project)
     db.commit()
     db.refresh(entry)
     return get_entry(db, entry.id) or entry
@@ -263,6 +316,9 @@ def update_entry(
     if project_display_name is not None:
         proposed_project = get_or_create_project(db, project_display_name)
         mark_project_used(proposed_project)
+
+    if proposed_end is not None and proposed_project is None and entry.project is None:
+        raise TimeEntryError("Select a project before completing the timer.", "PROJECT_REQUIRED")
 
     if proposed_project is not None:
         entry.project = proposed_project

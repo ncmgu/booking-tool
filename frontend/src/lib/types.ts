@@ -10,8 +10,8 @@ export interface Project {
 
 export interface TimeEntry {
   id: number;
-  project_id: number;
-  project: Project;
+  project_id: number | null;
+  project: Project | null;
   started_at: string;
   ended_at: string | null;
   rough_notes: string;
@@ -34,6 +34,13 @@ export interface OllamaStatus {
 export interface Health {
   status: string;
   timezone: string;
+  system_instruction: string;
+  system_instruction_is_custom: boolean;
+}
+
+export interface SystemInstruction {
+  system_instruction: string;
+  is_custom: boolean;
 }
 
 export interface ManualEntryPayload {

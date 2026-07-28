@@ -30,6 +30,12 @@ const activeEntry: TimeEntry = {
   duration_seconds: 0
 };
 
+const activeEntryWithoutProject: TimeEntry = {
+  ...activeEntry,
+  project_id: null,
+  project: null
+};
+
 describe('TimerPanel', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -139,6 +145,32 @@ describe('TimerPanel', () => {
     await waitFor(() => expect(onStart).toHaveBeenCalledWith('DL25-00486 - Internal Platform', 'fixed deployment'));
   });
 
+  it('starts the timer without a project', async () => {
+    const onStart = vi.fn(async () => undefined);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    );
+
+    renderWithClient(
+      <TimerPanel
+        activeEntry={null}
+        timezone="Europe/Zurich"
+        isBusy={false}
+        roughNoteSuggestions={[]}
+        onStart={onStart}
+        onStop={vi.fn()}
+        onDiscard={vi.fn()}
+        onManualEntry={vi.fn()}
+      />
+    );
+
+    await userEvent.type(screen.getByLabelText('Rough notes'), 'triage before project is known');
+    await userEvent.click(screen.getByRole('button', { name: 'Start timer' }));
+
+    expect(onStart).toHaveBeenCalledWith(null, 'triage before project is known');
+  });
+
   it('saves the completed-entry form with Option+S while typing rough notes', async () => {
     const onManualEntry = vi.fn(async () => undefined);
     vi.stubGlobal(
@@ -224,7 +256,38 @@ describe('TimerPanel', () => {
 
     await userEvent.click(screen.getByRole('button', { name: 'Stop timer' }));
 
-    expect(onStop).toHaveBeenCalledWith(7, 'building export flow');
+    expect(onStop).toHaveBeenCalledWith(7, 'DLZH123456 - Example Customer', 'building export flow');
     expect(roughNotes).toHaveValue('');
+  });
+
+  it('requires a project before stopping a project-less timer', async () => {
+    const onStop = vi.fn(async () => undefined);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify([]), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    );
+
+    renderWithClient(
+      <TimerPanel
+        activeEntry={activeEntryWithoutProject}
+        timezone="Europe/Zurich"
+        isBusy={false}
+        roughNoteSuggestions={[]}
+        onStart={vi.fn()}
+        onStop={onStop}
+        onDiscard={vi.fn()}
+        onManualEntry={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('No project selected')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Stop timer' })).toBeDisabled();
+
+    await userEvent.type(screen.getByLabelText('Project/account'), 'DL25-00486 - Internal Platform');
+
+    expect(screen.getByRole('button', { name: 'Stop timer' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Stop timer' }));
+
+    expect(onStop).toHaveBeenCalledWith(7, 'DL25-00486 - Internal Platform', 'building export flow');
   });
 });

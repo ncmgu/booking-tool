@@ -4,6 +4,7 @@ import {
   formatDateTime,
   formatTime,
   localDateTimeValueForDayMinute,
+  roundedBookingEnd,
   subtractDescriptionBreaks,
   timeSpanTagFromDescription
 } from './time';
@@ -15,6 +16,12 @@ describe('time formatting', () => {
     expect(formatTime(value, 'Europe/Zurich')).toBe('15:05');
     expect(formatDateTime(value, 'Europe/Zurich')).toContain('15:05');
     expect(formatDateTime(value, 'Europe/Zurich')).not.toMatch(/\b(AM|PM)\b/i);
+  });
+
+  it('keeps an active booking block at least one slot long', () => {
+    expect(
+      roundedBookingEnd('2026-07-22T06:45:00Z', new Date('2026-07-22T06:40:00Z')).toISOString()
+    ).toBe('2026-07-22T07:00:00.000Z');
   });
 });
 

@@ -69,7 +69,13 @@ def test_ollama_failure_keeps_existing_text(client: TestClient) -> None:
     )
 
     class FailingOllama:
-        async def generate_text(self, *, project_display_name: str, rough_notes: str) -> str:
+        async def generate_text(
+            self,
+            *,
+            project_display_name: str,
+            rough_notes: str,
+            system_instruction: str | None = None,
+        ) -> str:
             raise OllamaError("Ollama is unavailable.")
 
     app.dependency_overrides[get_ollama_service] = lambda: FailingOllama()

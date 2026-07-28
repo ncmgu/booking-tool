@@ -177,6 +177,14 @@ export function roundDateUpToSlot(date: Date, slotSeconds = SLOT_SECONDS): Date 
   return new Date(Math.ceil(date.getTime() / slotMs) * slotMs);
 }
 
+export function roundedBookingEnd(startedAt: string, now = new Date(), slotSeconds = SLOT_SECONDS): Date {
+  const slotMs = slotSeconds * 1000;
+  const start = new Date(startedAt);
+  const roundedEnd = roundDateUpToSlot(now, slotSeconds);
+  const minimumEnd = new Date(start.getTime() + slotMs);
+  return roundedEnd > start ? roundedEnd : minimumEnd;
+}
+
 export function elapsedSecondsSince(startedAt: string, now = new Date()): number {
   return Math.max(0, Math.floor((now.getTime() - new Date(startedAt).getTime()) / 1000));
 }
