@@ -170,11 +170,9 @@ export function deleteEntry(entryId: number): Promise<void> {
   return request<void>(`/api/time-entries/${entryId}`, { method: 'DELETE' });
 }
 
-export function generateText(entryId: number, systemInstruction?: string): Promise<TimeEntry> {
-  const trimmedInstruction = systemInstruction?.trim();
+export function generateText(entryId: number): Promise<TimeEntry> {
   return request<TimeEntry>(`/api/time-entries/${entryId}/generate-text`, {
-    method: 'POST',
-    body: trimmedInstruction ? JSON.stringify({ system_instruction: systemInstruction }) : undefined
+    method: 'POST'
   });
 }
 

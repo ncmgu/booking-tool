@@ -65,7 +65,7 @@ describe('generateText', () => {
     vi.unstubAllGlobals();
   });
 
-  it('sends a custom system instruction when provided', async () => {
+  it('lets the backend resolve the saved system instruction', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
         JSON.stringify(timeEntryResponse),
@@ -74,15 +74,15 @@ describe('generateText', () => {
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    await generateText(1, 'Custom prompt');
+    await generateText(1);
 
     expect(fetchMock).toHaveBeenCalledWith(
       '/api/time-entries/1/generate-text',
       expect.objectContaining({
-        method: 'POST',
-        body: JSON.stringify({ system_instruction: 'Custom prompt' })
+        method: 'POST'
       })
     );
+    expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('body');
   });
 });
 
