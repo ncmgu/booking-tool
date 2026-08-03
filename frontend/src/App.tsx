@@ -201,7 +201,7 @@ export default function App() {
     }
     setGeneratingIds((current) => new Set(current).add(entryId));
     try {
-      await generateText(entryId);
+      await generateText(entryId, hasSystemInstructionChanges ? systemInstruction : undefined);
     } catch (error) {
       setNotice(`Text suggestion skipped: ${errorMessage(error)}`);
     } finally {

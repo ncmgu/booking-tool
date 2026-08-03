@@ -11,6 +11,7 @@ from app.config import Settings
 BRACKETED_TEXT_PATTERN = re.compile(r"\[[^\]\r\n]+\]")
 TIME_SPAN_TAG_PATTERN = re.compile(r"\[T\d{8}\]")
 TITLE_LINE_PATTERN = re.compile(r"^\s*\[TITLE\]")
+GENERATED_TITLE_DIRECTIVE_PATTERN = re.compile(r"\[title\]\s*tbd|\btitle\s+zeile\b.*\bgeneriere\b", re.IGNORECASE)
 
 
 class OllamaError(RuntimeError):
@@ -69,6 +70,30 @@ class OllamaService:
         if not rough_notes.strip():
             raise OllamaError("Add rough notes before generating booking text.")
 
+        instruction = self._effective_system_instruction(system_instruction)
+        should_generate_title = self._should_generate_title_line(instruction)
+        generated = await self._generate_body_text(
+            project_display_name=project_display_name,
+            rough_notes=rough_notes,
+            system_instruction=self._body_system_instruction(instruction, suppress_title=should_generate_title),
+        )
+        if not should_generate_title or self._contains_title_line(generated):
+            return generated
+
+        title = await self._generate_title(
+            project_display_name=project_display_name,
+            rough_notes=rough_notes,
+            generated_text=generated,
+        )
+        return f"[TITLE]{title}\n{generated}".strip()
+
+    async def _generate_body_text(
+        self,
+        *,
+        project_display_name: str,
+        rough_notes: str,
+        system_instruction: str,
+    ) -> str:
         lines = self._split_lines(rough_notes)
         if len(lines) > 1:
             generated_lines: list[str] = []
@@ -118,16 +143,58 @@ class OllamaService:
             f"Verbotene Begriffe, niemals in den finalen Text schreiben:\n{forbidden_text}\n\n"
             f"Rohnotiz:\n{masked_notes}"
         )
-        instruction = (
-            system_instruction.strip()
-            if system_instruction and system_instruction.strip()
-            else self.settings.system_instruction
-        )
+        instruction = self._effective_system_instruction(system_instruction)
         system_content = (
             f"{instruction}\n\n"
             'Antworte nur als JSON mit diesem Schema: {"text": string}. '
             "Der Wert text enthaelt ausschliesslich den finalen Buchungstext."
         )
+        raw_generated, data = await self._post_chat(system_content=system_content, user_content=user_content)
+        generated = self._extract_json_text(raw_generated)
+        cleaned = self._remove_forbidden_terms(self._clean_response(generated), forbidden_terms)
+        cleaned = self._restore_bracketed_text(cleaned, bracketed_text)
+        cleaned = self._remove_time_span_tags(cleaned)
+        cleaned = self._ensure_bracketed_text_present(cleaned, bracketed_text)
+        if not cleaned:
+            if data.get("thinking"):
+                raise OllamaError(
+                    "Ollama spent its response budget on model reasoning before producing booking text. "
+                    "Increase OLLAMA_NUM_PREDICT or use a non-reasoning model."
+                )
+            raise OllamaError("Ollama returned an empty response.")
+        limited = cleaned[:300].rstrip()
+        return self._ensure_bracketed_text_present(limited, bracketed_text)
+
+    async def _generate_title(self, *, project_display_name: str, rough_notes: str, generated_text: str) -> str:
+        forbidden_terms = self._forbidden_terms(project_display_name)
+        forbidden_text = "\n".join(f"- {term}" for term in forbidden_terms)
+        source_text = self._title_source_text(generated_text) or self._title_source_text(rough_notes)
+        if not source_text:
+            return "TBD"
+
+        system_content = (
+            "Du erzeugst kurze deutsche Titel fuer Zeiterfassungseintraege.\n"
+            "Rules:\n"
+            "- Erzeuge einen spezifischen Titel mit 2 bis 8 Woertern.\n"
+            "- Schreibe nicht den Prefix [TITLE]; nur den Titelwert.\n"
+            "- Verwende keine eckigen Klammern, Projektcodes, Kundennamen, Dauer, Datum oder Uhrzeit.\n"
+            "- Antworte nur als JSON mit diesem Schema: {\"title\": string}."
+        )
+        user_content = (
+            f"Projekt:\n{project_display_name}\n\n"
+            f"Verbotene Begriffe, niemals in den Titel schreiben:\n{forbidden_text}\n\n"
+            f"Inhalt:\n{source_text}"
+        )
+
+        try:
+            raw_generated, _ = await self._post_chat(system_content=system_content, user_content=user_content)
+        except OllamaError:
+            return self._fallback_title(source_text, forbidden_terms)
+
+        title = self._extract_json_field(raw_generated, "title") or self._extract_json_field(raw_generated, "text") or raw_generated
+        return self._sanitize_title(title, fallback_source=source_text, forbidden_terms=forbidden_terms)
+
+    async def _post_chat(self, *, system_content: str, user_content: str) -> tuple[str, dict[str, object]]:
         payload = {
             "model": self.settings.ollama_model,
             "messages": [
@@ -162,24 +229,24 @@ class OllamaService:
         message = data.get("message")
         generated: str | None = None
         if isinstance(message, dict) and isinstance(message.get("content"), str):
-            generated = self._extract_json_text(message["content"])
+            generated = message["content"]
         if generated is None and isinstance(data.get("response"), str):
             generated = data["response"]
         if not isinstance(generated, str):
             raise OllamaError("Ollama response did not contain generated text.")
-        cleaned = self._remove_forbidden_terms(self._clean_response(generated), forbidden_terms)
-        cleaned = self._restore_bracketed_text(cleaned, bracketed_text)
-        cleaned = self._remove_time_span_tags(cleaned)
-        cleaned = self._ensure_bracketed_text_present(cleaned, bracketed_text)
-        if not cleaned:
-            if data.get("thinking"):
-                raise OllamaError(
-                    "Ollama spent its response budget on model reasoning before producing booking text. "
-                    "Increase OLLAMA_NUM_PREDICT or use a non-reasoning model."
-                )
-            raise OllamaError("Ollama returned an empty response.")
-        limited = cleaned[:300].rstrip()
-        return self._ensure_bracketed_text_present(limited, bracketed_text)
+        return generated, data
+
+    def _effective_system_instruction(self, system_instruction: str | None = None) -> str:
+        return system_instruction.strip() if system_instruction and system_instruction.strip() else self.settings.system_instruction
+
+    @staticmethod
+    def _body_system_instruction(system_instruction: str, *, suppress_title: bool) -> str:
+        if not suppress_title:
+            return system_instruction
+        return (
+            f"{system_instruction}\n"
+            "- Schreibe im JSON-Wert text keine [TITLE]-Zeile; die TITLE-Zeile wird separat erzeugt."
+        )
 
     @staticmethod
     def _split_lines(value: str) -> list[str]:
@@ -188,6 +255,14 @@ class OllamaService:
     @staticmethod
     def _should_preserve_line_without_generation(value: str) -> bool:
         return bool(TITLE_LINE_PATTERN.match(value))
+
+    @staticmethod
+    def _contains_title_line(value: str) -> bool:
+        return any(TITLE_LINE_PATTERN.match(line) for line in value.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
+
+    @staticmethod
+    def _should_generate_title_line(system_instruction: str) -> bool:
+        return bool(GENERATED_TITLE_DIRECTIVE_PATTERN.search(system_instruction))
 
     @staticmethod
     def _clean_response(value: str) -> str:
@@ -200,20 +275,24 @@ class OllamaService:
 
     @staticmethod
     def _extract_json_text(value: str) -> str | None:
+        return OllamaService._extract_json_field(value, "text") or value.strip()
+
+    @staticmethod
+    def _extract_json_field(value: str, field_name: str) -> str | None:
         cleaned = value.strip()
         try:
             payload = json.loads(cleaned)
         except json.JSONDecodeError:
             match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
             if match is None:
-                return cleaned
+                return None
             try:
                 payload = json.loads(match.group(0))
             except json.JSONDecodeError:
-                return cleaned
-        if isinstance(payload, dict) and isinstance(payload.get("text"), str):
-            return payload["text"]
-        return cleaned
+                return None
+        if isinstance(payload, dict) and isinstance(payload.get(field_name), str):
+            return payload[field_name]
+        return None
 
     @staticmethod
     def _forbidden_terms(project_display_name: str) -> list[str]:
@@ -270,3 +349,41 @@ class OllamaService:
         cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned)
         cleaned = re.sub(r"\b(for|on|in)\s+(the\s+)?project\b", "", cleaned, flags=re.IGNORECASE)
         return cleaned.strip(" -:;,.\n\t ")
+
+    @staticmethod
+    def _title_source_text(value: str) -> str:
+        lines = []
+        for line in value.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+            if TITLE_LINE_PATTERN.match(line):
+                continue
+            cleaned = TIME_SPAN_TAG_PATTERN.sub("", line)
+            cleaned = BRACKETED_TEXT_PATTERN.sub("", cleaned)
+            cleaned = re.sub(r"\s+", " ", cleaned).strip(" -:;,.\n\t ")
+            if cleaned:
+                lines.append(cleaned)
+        return " ".join(lines).strip()
+
+    @classmethod
+    def _sanitize_title(cls, value: str, *, fallback_source: str, forbidden_terms: list[str]) -> str:
+        cleaned = cls._clean_response(value)
+        cleaned = re.sub(r"^\s*\[TITLE\]\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = TIME_SPAN_TAG_PATTERN.sub("", cleaned)
+        cleaned = BRACKETED_TEXT_PATTERN.sub("", cleaned)
+        cleaned = cls._remove_forbidden_terms(cleaned, forbidden_terms)
+        cleaned = re.sub(r"\s+", " ", cleaned).strip(" \"'`-:;,.\n\t ")
+        if not cleaned:
+            return cls._fallback_title(fallback_source, forbidden_terms)
+        return cls._trim_title(cleaned)
+
+    @classmethod
+    def _fallback_title(cls, value: str, forbidden_terms: list[str]) -> str:
+        cleaned = cls._title_source_text(value)
+        cleaned = cls._remove_forbidden_terms(cleaned, forbidden_terms)
+        first_sentence = re.split(r"[.!?]\s+", cleaned, maxsplit=1)[0]
+        return cls._trim_title(first_sentence) or "TBD"
+
+    @staticmethod
+    def _trim_title(value: str) -> str:
+        words = value.split()
+        trimmed = " ".join(words[:8])
+        return trimmed[:80].rstrip(" \"'`-:;,.") or "TBD"

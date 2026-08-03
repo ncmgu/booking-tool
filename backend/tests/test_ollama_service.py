@@ -146,6 +146,43 @@ def test_generate_text_preserves_title_line_in_multiline_notes(monkeypatch) -> N
     assert len(FakeAsyncClient.calls) == 1
 
 
+def test_generate_text_prepends_generated_title_when_prompt_requests_it(monkeypatch) -> None:
+    result = generate_with_fake_ollama(
+        monkeypatch,
+        ["Login-Seite erstellt __KEEP_TAG_0__", "Login-Seite Umsetzung"],
+        system_instruction="- Schreibe bei jedem Eintrag eine TITLE Zeile im Format [TITLE]TBD. Generiere anhand des Inhalts",
+    )
+
+    assert result == "[TITLE]Login-Seite Umsetzung\nLogin-Seite erstellt [P12001300]"
+    assert len(FakeAsyncClient.calls) == 2
+    body_payload = FakeAsyncClient.calls[0]["json"]
+    assert isinstance(body_payload, dict)
+    body_messages = body_payload["messages"]
+    assert isinstance(body_messages, list)
+    body_system_message = body_messages[0]
+    assert isinstance(body_system_message, dict)
+    assert "keine [TITLE]-Zeile" in str(body_system_message["content"])
+    title_payload = FakeAsyncClient.calls[1]["json"]
+    assert isinstance(title_payload, dict)
+    title_messages = title_payload["messages"]
+    assert isinstance(title_messages, list)
+    title_system_message = title_messages[0]
+    assert isinstance(title_system_message, dict)
+    assert '"title": string' in str(title_system_message["content"])
+
+
+def test_generate_text_does_not_duplicate_existing_title_when_prompt_requests_it(monkeypatch) -> None:
+    result = generate_with_fake_ollama(
+        monkeypatch,
+        ["deployment validiert"],
+        rough_notes="[TITLE]GPUaaS MVP - Jira Ticket AIAAS-32\nvalidate deployment",
+        system_instruction="- Schreibe bei jedem Eintrag eine TITLE Zeile im Format [TITLE]TBD. Generiere anhand des Inhalts",
+    )
+
+    assert result == "[TITLE]GPUaaS MVP - Jira Ticket AIAAS-32\ndeployment validiert"
+    assert len(FakeAsyncClient.calls) == 1
+
+
 def test_generate_text_preserves_blank_lines(monkeypatch) -> None:
     result = generate_with_fake_ollama(
         monkeypatch,

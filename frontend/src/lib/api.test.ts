@@ -84,6 +84,26 @@ describe('generateText', () => {
     );
     expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('body');
   });
+
+  it('sends a per-request system instruction when provided', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify(timeEntryResponse),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await generateText(1, 'Custom prompt');
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/time-entries/1/generate-text',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ system_instruction: 'Custom prompt' })
+      })
+    );
+  });
 });
 
 describe('timer project payloads', () => {
