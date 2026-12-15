@@ -61,30 +61,30 @@ def generate_with_fake_ollama(
     )
 
 
-def test_generate_text_masks_and_restores_bracketed_tags(monkeypatch) -> None:
-    result = generate_with_fake_ollama(monkeypatch, "Login-Seite erstellt __KEEP_TAG_0__")
+def test_generate_text_removes_break_metadata_from_notes_and_output(monkeypatch) -> None:
+    result = generate_with_fake_ollama(monkeypatch, "Login-Seite erstellt")
 
-    assert result == "Login-Seite erstellt [P12001300]"
+    assert result == "Login-Seite erstellt"
     payload = FakeAsyncClient.calls[0]["json"]
     assert isinstance(payload, dict)
     messages = payload["messages"]
     assert isinstance(messages, list)
     user_message = messages[1]
     assert isinstance(user_message, dict)
-    assert "__KEEP_TAG_0__" in str(user_message["content"])
+    assert "__KEEP_TAG_0__" not in str(user_message["content"])
     assert "[P12001300]" not in str(user_message["content"])
 
 
-def test_generate_text_appends_missing_bracketed_tags(monkeypatch) -> None:
+def test_generate_text_does_not_append_break_metadata(monkeypatch) -> None:
     result = generate_with_fake_ollama(monkeypatch, "Login-Seite erstellt")
 
-    assert result == "Login-Seite erstellt [P12001300]"
+    assert result == "Login-Seite erstellt"
 
 
 def test_generate_text_uses_custom_system_instruction(monkeypatch) -> None:
     result = generate_with_fake_ollama(monkeypatch, "Login-Seite erstellt", system_instruction="Write short text.")
 
-    assert result == "Login-Seite erstellt [P12001300]"
+    assert result == "Login-Seite erstellt"
     payload = FakeAsyncClient.calls[0]["json"]
     assert isinstance(payload, dict)
     messages = payload["messages"]
@@ -149,11 +149,11 @@ def test_generate_text_preserves_title_line_in_multiline_notes(monkeypatch) -> N
 def test_generate_text_prepends_generated_title_when_prompt_requests_it(monkeypatch) -> None:
     result = generate_with_fake_ollama(
         monkeypatch,
-        ["Login-Seite erstellt __KEEP_TAG_0__", "Login-Seite Umsetzung"],
+        ["Login-Seite erstellt", "Login-Seite Umsetzung"],
         system_instruction="- Schreibe bei jedem Eintrag eine TITLE Zeile im Format [TITLE]TBD. Generiere anhand des Inhalts",
     )
 
-    assert result == "[TITLE]Login-Seite Umsetzung\nLogin-Seite erstellt [P12001300]"
+    assert result == "[TITLE]Login-Seite Umsetzung\nLogin-Seite erstellt"
     assert len(FakeAsyncClient.calls) == 2
     body_payload = FakeAsyncClient.calls[0]["json"]
     assert isinstance(body_payload, dict)

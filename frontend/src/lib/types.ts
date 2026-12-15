@@ -43,6 +43,22 @@ export interface SystemInstruction {
   is_custom: boolean;
 }
 
+export interface SpeechTranscript {
+  transcript: string;
+  language: string | null;
+}
+
+export interface SpeechEntryDraft {
+  started_at: string | null;
+  ended_at: string | null;
+  project_display_name: string;
+  rough_notes: string;
+}
+
+export interface SpeechEntriesParseResponse {
+  entries: SpeechEntryDraft[];
+}
+
 export interface ManualEntryPayload {
   project_display_name: string;
   started_at: string;

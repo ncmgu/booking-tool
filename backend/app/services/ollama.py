@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 
@@ -10,8 +11,19 @@ from app.config import Settings
 
 BRACKETED_TEXT_PATTERN = re.compile(r"\[[^\]\r\n]+\]")
 TIME_SPAN_TAG_PATTERN = re.compile(r"\[T\d{8}\]")
+BREAK_TAG_PATTERN = re.compile(r"\[P\d{8}\]")
 TITLE_LINE_PATTERN = re.compile(r"^\s*\[TITLE\]")
+GPUAAS_TITLE_PATTERN = re.compile(r"^\s*\[TITLE\]\s*GPUaaS MVP Entwicklung\s*$", re.IGNORECASE)
+GPUAAS_JIRA_TICKET_PATTERN = re.compile(r"^\s*Jira\s+Ticket\s+AIAAS-\d+\s*$", re.IGNORECASE)
 GENERATED_TITLE_DIRECTIVE_PATTERN = re.compile(r"\[title\]\s*tbd|\btitle\s+zeile\b.*\bgeneriere\b", re.IGNORECASE)
+BOOKING_TEXT_STYLE_RULES = (
+    "Verbindlicher Stil für Buchungstexte:\n"
+    "- Schreibe nur eine knappe Tätigkeitsphrase aus Handlung und Objekt; erzähle nicht, dass die Person gearbeitet hat.\n"
+    "- Entferne die Ich-Perspektive und Zeitfenster-Fülltext wie 'Ich habe', 'Ich arbeitete', "
+    "'habe in diesem Zeitfenster' und ähnliche Formulierungen.\n"
+    "- Beispiel: 'Habe in diesem Zeitfenster einen OpenShift Cluster aufgesetzt' wird zu "
+    "'OpenShift Cluster aufgesetzt'."
+)
 
 
 class OllamaError(RuntimeError):
@@ -70,6 +82,9 @@ class OllamaService:
         if not rough_notes.strip():
             raise OllamaError("Add rough notes before generating booking text.")
 
+        if self._is_gpu_aas_jira_entry(rough_notes):
+            return rough_notes
+
         instruction = self._effective_system_instruction(system_instruction)
         should_generate_title = self._should_generate_title_line(instruction)
         generated = await self._generate_body_text(
@@ -102,10 +117,10 @@ class OllamaService:
                     generated_lines.append("")
                     continue
                 if self._should_preserve_line_without_generation(line):
-                    generated_lines.append(self._remove_time_span_tags(line.strip()))
+                    generated_lines.append(self._remove_metadata_tags(line.strip()))
                     continue
                 if not BRACKETED_TEXT_PATTERN.sub("", line).strip():
-                    generated_lines.append(self._remove_time_span_tags(line.strip()))
+                    generated_lines.append(self._remove_metadata_tags(line.strip()))
                     continue
                 generated_lines.append(
                     await self._generate_single_text(
@@ -117,7 +132,7 @@ class OllamaService:
             return "\n".join(generated_lines)
 
         if self._should_preserve_line_without_generation(rough_notes):
-            return self._remove_time_span_tags(rough_notes.strip())
+            return self._remove_metadata_tags(rough_notes.strip())
 
         return await self._generate_single_text(
             project_display_name=project_display_name,
@@ -146,6 +161,7 @@ class OllamaService:
         instruction = self._effective_system_instruction(system_instruction)
         system_content = (
             f"{instruction}\n\n"
+            f"{BOOKING_TEXT_STYLE_RULES}\n\n"
             'Antworte nur als JSON mit diesem Schema: {"text": string}. '
             "Der Wert text enthaelt ausschliesslich den finalen Buchungstext."
         )
@@ -153,7 +169,7 @@ class OllamaService:
         generated = self._extract_json_text(raw_generated)
         cleaned = self._remove_forbidden_terms(self._clean_response(generated), forbidden_terms)
         cleaned = self._restore_bracketed_text(cleaned, bracketed_text)
-        cleaned = self._remove_time_span_tags(cleaned)
+        cleaned = self._remove_metadata_tags(cleaned)
         cleaned = self._ensure_bracketed_text_present(cleaned, bracketed_text)
         if not cleaned:
             if data.get("thinking"):
@@ -194,7 +210,65 @@ class OllamaService:
         title = self._extract_json_field(raw_generated, "title") or self._extract_json_field(raw_generated, "text") or raw_generated
         return self._sanitize_title(title, fallback_source=source_text, forbidden_terms=forbidden_terms)
 
-    async def _post_chat(self, *, system_content: str, user_content: str) -> tuple[str, dict[str, object]]:
+    async def parse_speech_entries(
+        self,
+        *,
+        transcript: str,
+        current_local_date: str,
+        timezone_name: str,
+        known_projects: list[str],
+    ) -> list[dict[str, Any]]:
+        if not transcript.strip():
+            raise OllamaError("Add a transcript before extracting entries.")
+
+        system_content = (
+            "Extract one structured time entry for each booking the speaker describes. "
+            "Do not improve the writing; another local step will improve the booking text later.\n"
+            "Return only JSON with this exact shape: "
+            '{"entries":[{"date":"YYYY-MM-DD","start_time":"HH:MM","end_date":"YYYY-MM-DD",'
+            '"end_time":"HH:MM","project_display_name":"","account_mention":"","rough_notes":""}]}\n'
+            "Rules:\n"
+            "- Keep rough_notes limited to the work performed, in the speaker's original language. "
+            "Do not include account names, dates, or times in rough_notes. Remove first-person narration and time-frame filler; keep only the concrete work action and object.\n"
+            "- Example: from 'Ich habe von 13 bis 14 Uhr für die Halter AG gearbeitet und habe in diesem Zeitfenster einen OpenShift Cluster aufgesetzt', use rough_notes 'OpenShift Cluster aufgesetzt'.\n"
+            "- Preserve technical product names and infrastructure terms from the transcript. "
+            "Use their standard spelling and capitalization when clearly recognizable, such as OpenShift, Kubernetes, Docker, Helm, and Terraform. "
+            "Do not replace them with generic words or omit them.\n"
+            "- Match a spoken customer or company name to the closest matching customer name in the available accounts, even if the speaker uses a legal name such as 'Halter AG' while the account says 'Halter OSV'.\n"
+            "- For each entry, copy only that entry's own spoken customer/account phrase into account_mention. Include words such as 'presales' if they were said for that entry. Never copy a customer mentioned in another entry.\n"
+            "- If matching accounts for this customer include both Support and Presales, choose Support by default (usually code DLSE). Choose Presales (usually code DLPS) only when the speaker explicitly says presales or pre-sales. If only one account matches this customer, choose it even if it is a Presales account.\n"
+            "- Use only an exact project_display_name from the available accounts. If no account clearly matches, return an empty string; never invent an account code or customer.\n"
+            "- Use the current local date when the speaker gives no date. Interpret spoken times as 24-hour local time.\n"
+            "- Assume unspecified hours describe daytime work, not evening or night. For ambiguous short-hour ranges, choose the interpretation that fits a normal workday: '3 to 4' means 15:00 to 16:00, '9 to 10' means 09:00 to 10:00, and '1 to 2' means 13:00 to 14:00. Explicit morning, afternoon, evening, AM/PM, or 24-hour instructions override this rule.\n"
+            "- Use empty strings for start_time or end_time when they were not stated clearly. Do not guess missing times.\n"
+            "- Set end_date only for an explicitly different date or an overnight booking; otherwise use the date field.\n"
+            "- Split distinct account/time bookings into separate entries. Do not create more than 12 entries."
+        )
+        projects = "\n".join(f"- {project}" for project in known_projects) or "(none yet)"
+        user_content = (
+            f"Current local date: {current_local_date}\n"
+            f"Time zone: {timezone_name}\n"
+            f"Available accounts:\n{projects}\n\n"
+            f"Speech transcript:\n{transcript.strip()}"
+        )
+        raw_generated, _ = await self._post_chat(
+            system_content=system_content,
+            user_content=user_content,
+            num_predict=max(self.settings.ollama_num_predict, 768),
+        )
+        payload = self._extract_json_payload(raw_generated)
+        entries = payload.get("entries") if payload else None
+        if not isinstance(entries, list):
+            raise OllamaError("The transcript could not be split into time entries. Try adding clearer time ranges.")
+        return [entry for entry in entries[:12] if isinstance(entry, dict)]
+
+    async def _post_chat(
+        self,
+        *,
+        system_content: str,
+        user_content: str,
+        num_predict: int | None = None,
+    ) -> tuple[str, dict[str, object]]:
         payload = {
             "model": self.settings.ollama_model,
             "messages": [
@@ -207,7 +281,7 @@ class OllamaService:
             "keep_alive": "10m",
             "options": {
                 "temperature": 0,
-                "num_predict": self.settings.ollama_num_predict,
+                "num_predict": num_predict or self.settings.ollama_num_predict,
             },
         }
         try:
@@ -261,6 +335,27 @@ class OllamaService:
         return any(TITLE_LINE_PATTERN.match(line) for line in value.replace("\r\n", "\n").replace("\r", "\n").split("\n"))
 
     @staticmethod
+    def _is_gpu_aas_jira_entry(value: str) -> bool:
+        lines = OllamaService._split_lines(value)
+        if not lines:
+            return False
+
+        title_line = lines[0].strip()
+        # Accept the escaped line break form used in booking text as well.
+        if title_line.endswith("\\"):
+            title_line = title_line[:-1].rstrip()
+        if not GPUAAS_TITLE_PATTERN.fullmatch(title_line):
+            return False
+
+        for line in lines[1:]:
+            jira_line = line.strip()
+            if jira_line.endswith("\\"):
+                jira_line = jira_line[:-1].rstrip()
+            if GPUAAS_JIRA_TICKET_PATTERN.fullmatch(jira_line):
+                return True
+        return False
+
+    @staticmethod
     def _should_generate_title_line(system_instruction: str) -> bool:
         return bool(GENERATED_TITLE_DIRECTIVE_PATTERN.search(system_instruction))
 
@@ -279,6 +374,13 @@ class OllamaService:
 
     @staticmethod
     def _extract_json_field(value: str, field_name: str) -> str | None:
+        payload = OllamaService._extract_json_payload(value)
+        if isinstance(payload, dict) and isinstance(payload.get(field_name), str):
+            return payload[field_name]
+        return None
+
+    @staticmethod
+    def _extract_json_payload(value: str) -> dict[str, object] | None:
         cleaned = value.strip()
         try:
             payload = json.loads(cleaned)
@@ -290,9 +392,7 @@ class OllamaService:
                 payload = json.loads(match.group(0))
             except json.JSONDecodeError:
                 return None
-        if isinstance(payload, dict) and isinstance(payload.get(field_name), str):
-            return payload[field_name]
-        return None
+        return payload if isinstance(payload, dict) else None
 
     @staticmethod
     def _forbidden_terms(project_display_name: str) -> list[str]:
@@ -307,7 +407,7 @@ class OllamaService:
         bracketed_text: list[str] = []
 
         def replace(match: re.Match[str]) -> str:
-            if TIME_SPAN_TAG_PATTERN.fullmatch(match.group(0)):
+            if TIME_SPAN_TAG_PATTERN.fullmatch(match.group(0)) or BREAK_TAG_PATTERN.fullmatch(match.group(0)):
                 return ""
             placeholder = f"__KEEP_TAG_{len(bracketed_text)}__"
             bracketed_text.append(match.group(0))
@@ -323,10 +423,11 @@ class OllamaService:
         return restored
 
     @staticmethod
-    def _remove_time_span_tags(value: str) -> str:
+    def _remove_metadata_tags(value: str) -> str:
         lines: list[str] = []
         for line in value.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
             cleaned = TIME_SPAN_TAG_PATTERN.sub("", line)
+            cleaned = BREAK_TAG_PATTERN.sub("", cleaned)
             cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
             cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned)
             lines.append(cleaned.strip())
@@ -357,6 +458,7 @@ class OllamaService:
             if TITLE_LINE_PATTERN.match(line):
                 continue
             cleaned = TIME_SPAN_TAG_PATTERN.sub("", line)
+            cleaned = BREAK_TAG_PATTERN.sub("", cleaned)
             cleaned = BRACKETED_TEXT_PATTERN.sub("", cleaned)
             cleaned = re.sub(r"\s+", " ", cleaned).strip(" -:;,.\n\t ")
             if cleaned:
@@ -368,6 +470,7 @@ class OllamaService:
         cleaned = cls._clean_response(value)
         cleaned = re.sub(r"^\s*\[TITLE\]\s*", "", cleaned, flags=re.IGNORECASE)
         cleaned = TIME_SPAN_TAG_PATTERN.sub("", cleaned)
+        cleaned = BREAK_TAG_PATTERN.sub("", cleaned)
         cleaned = BRACKETED_TEXT_PATTERN.sub("", cleaned)
         cleaned = cls._remove_forbidden_terms(cleaned, forbidden_terms)
         cleaned = re.sub(r"\s+", " ", cleaned).strip(" \"'`-:;,.\n\t ")

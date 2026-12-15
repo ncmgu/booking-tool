@@ -7,13 +7,21 @@ services:
     environment:
       DATABASE_URL: sqlite:////data/booking-tool.sqlite3
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
-      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:4b}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3.5:9b}
       OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-90}
       OLLAMA_NUM_PREDICT: ${OLLAMA_NUM_PREDICT:-384}
+      STT_MODEL: ${STT_MODEL:-small}
+      STT_DEVICE: ${STT_DEVICE:-cpu}
+      STT_COMPUTE_TYPE: ${STT_COMPUTE_TYPE:-int8}
+      STT_MODEL_CACHE: /models/faster-whisper
+      STT_MODEL_PATH: ${STT_MODEL_PATH:-}
+      HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}
       APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Zurich}
       CORS_ORIGINS: ${CORS_ORIGINS}
     volumes:
       - sqlite-data:/data
+      - whisper-models:/models
+      - ./models:/local-models:ro
     ports:
       - "8000:8000"
     depends_on:
@@ -39,3 +47,4 @@ services:
 volumes:
   sqlite-data:
   ollama-models:
+  whisper-models:

@@ -4,6 +4,8 @@ import type {
   ManualEntryPayload,
   OllamaStatus,
   Project,
+  SpeechEntriesParseResponse,
+  SpeechTranscript,
   SystemInstruction,
   TimeEntry
 } from './types';
@@ -87,6 +89,41 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return undefined as T;
   }
   return (await response.json()) as T;
+}
+
+async function requestForm<T>(path: string, body: FormData): Promise<T> {
+  const response = await fetch(`${API_BASE_URL}${path}`, { method: 'POST', body });
+  if (!response.ok) {
+    let message = `Request failed with HTTP ${response.status}.`;
+    let code: string | undefined;
+    try {
+      const responseBody = (await response.json()) as { detail?: ApiErrorDetail | string };
+      if (typeof responseBody.detail === 'string') {
+        message = responseBody.detail;
+      } else if (responseBody.detail) {
+        message = responseBody.detail.message ?? message;
+        code = responseBody.detail.code;
+      }
+    } catch {
+      // Keep the HTTP status message when the response is not JSON.
+    }
+    throw new ApiError(response.status, message, code);
+  }
+  return (await response.json()) as T;
+}
+
+export function transcribeAudio(audio: Blob): Promise<SpeechTranscript> {
+  const suffix = audio.type.includes('mp4') ? 'm4a' : audio.type.includes('ogg') ? 'ogg' : 'webm';
+  const form = new FormData();
+  form.append('audio', audio, `speech.${suffix}`);
+  return requestForm<SpeechTranscript>('/api/speech/transcribe', form);
+}
+
+export function parseSpeechEntries(transcript: string): Promise<SpeechEntriesParseResponse> {
+  return request<SpeechEntriesParseResponse>('/api/speech/entries', {
+    method: 'POST',
+    body: JSON.stringify({ transcript })
+  });
 }
 
 export function getHealth(): Promise<Health> {

@@ -4,6 +4,7 @@ import ExportBar from './components/ExportBar';
 import KeyboardShortcuts from './components/KeyboardShortcuts';
 import OllamaStatus from './components/OllamaStatus';
 import SystemPromptPanel from './components/SystemPromptPanel';
+import SpeechEntryPanel from './components/SpeechEntryPanel';
 import TimerPanel from './components/TimerPanel';
 import TodayEntries from './components/TodayEntries';
 import {
@@ -123,7 +124,7 @@ export default function App() {
           const runningSeconds = roundDurationUpToSlot(elapsedSecondsSince(entry.started_at, now));
           return sum + subtractDescriptionBreaks(runningSeconds, entry.rough_notes);
         }
-        return sum + subtractDescriptionBreaks(entry.duration_seconds, entry.final_text || entry.rough_notes);
+        return sum + subtractDescriptionBreaks(entry.duration_seconds, `${entry.final_text}\n${entry.rough_notes}`);
       }, 0),
     [entries, now]
   );
@@ -254,6 +255,24 @@ export default function App() {
       void generateForEntry(created.id, created.rough_notes);
     } catch (error) {
       setNotice(errorMessage(error));
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function handleSpeechEntry(payload: ManualEntryPayload): Promise<boolean> {
+    setIsBusy(true);
+    setNotice(null);
+    try {
+      const created = await runWithOverlapConfirmation((confirmOverlap) =>
+        createManualEntry({ ...payload, confirm_overlap: confirmOverlap })
+      );
+      await refreshEntries();
+      void generateForEntry(created.id, created.rough_notes);
+      return true;
+    } catch (error) {
+      setNotice(errorMessage(error));
+      return false;
     } finally {
       setIsBusy(false);
     }
@@ -458,10 +477,18 @@ export default function App() {
           onManualEntry={handleManualEntry}
         />
 
+        <SpeechEntryPanel
+          timezone={timezone}
+          isBusy={isBusy}
+          roughNoteSuggestions={roughNoteSuggestions}
+          onCreateEntry={handleSpeechEntry}
+        />
+
         {entriesQuery.isLoading ? (
           <div className="rounded-lg border border-line bg-surface p-6 text-sm text-muted">Loading entries...</div>
         ) : (
           <TodayEntries
+            day={today}
             entries={completedEntries}
             totalSeconds={totalTodaySeconds}
             selectedIds={selectedIds}
@@ -478,6 +505,7 @@ export default function App() {
 
         <ExportBar
           selectedEntries={selectedEntries}
+          timezone={timezone}
           isExporting={isExporting}
           isDeleting={isDeletingSelected}
           onExport={handleExport}

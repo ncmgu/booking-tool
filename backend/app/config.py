@@ -12,7 +12,8 @@ Rules:
 - Kopiere die Rohnotiz nie 1:1, sondern formuliere sie professionell um.
 - Bewahre etablierte technische Fachbegriffe in ihrer originalen Schreibweise, zum Beispiel "deployment", "API", "Kubernetes" oder "GPU-as-a-Service".
 - Bewahre Platzhalter wie "__KEEP_TAG_0__" exakt, ohne sie zu veraendern.
-- Bewahre Tags in eckigen Klammern exakt, zum Beispiel "[TITLE]" oder "[P12001300]".
+- Bewahre Tags in eckigen Klammern exakt, zum Beispiel "[TITLE]".
+- Tags im Format [P...] sind Pausenmetadaten und duerfen nie im Buchungstext erscheinen.
 - Zeilen, die mit "[TITLE]" beginnen, muessen exakt unveraendert uebernommen werden.
 - Wenn mehrere Rohnotiz-Zeilen uebergeben werden, muss jede Zeile erhalten bleiben und eine eigene finale Zeile ergeben.
 - Usually produce one sentence, maximum two short sentences.
@@ -21,6 +22,7 @@ Rules:
 - Do not invent results, meetings, technologies, customers or decisions.
 - Use clear professional language.
 - Remove filler words and repetition.
+- Bevorzuge eine kurze Tätigkeitsphrase statt eines Berichts in der Ich-Form. Entferne Fülltext wie "Ich habe" und "in diesem Zeitfenster".
 - Preserve relevant technical terminology.
 - Do not include the project code or customer name.
 - Do not include the duration, date or time.
@@ -29,7 +31,10 @@ Rules:
 
 Example:
 Rough notes: build the login page [P12001300]
-Final text: Login-Seite erstellt [P12001300]
+Final text: Login-Seite erstellt
+
+Rough notes: Habe in diesem Zeitfenster einen OpenShift Cluster aufgesetzt
+Final text: OpenShift Cluster aufgesetzt
 """
 
 
@@ -38,9 +43,22 @@ class Settings(BaseSettings):
 
     database_url: str = Field(default="sqlite:///./data/booking-tool.sqlite3", alias="DATABASE_URL")
     ollama_base_url: str = Field(default="http://ollama:11434", alias="OLLAMA_BASE_URL")
-    ollama_model: str = Field(default="qwen3:4b", alias="OLLAMA_MODEL")
+    ollama_model: str = Field(default="qwen3.5:9b", alias="OLLAMA_MODEL")
     ollama_timeout_seconds: float = Field(default=90.0, alias="OLLAMA_TIMEOUT_SECONDS")
     ollama_num_predict: int = Field(default=160, alias="OLLAMA_NUM_PREDICT")
+    stt_model: str = Field(default="small", alias="STT_MODEL")
+    stt_device: str = Field(default="cpu", alias="STT_DEVICE")
+    stt_compute_type: str = Field(default="int8", alias="STT_COMPUTE_TYPE")
+    stt_model_cache: str = Field(default="/models/faster-whisper", alias="STT_MODEL_CACHE")
+    stt_model_path: str | None = Field(default=None, alias="STT_MODEL_PATH")
+    stt_hotwords: str = Field(
+        default=(
+            "OpenShift, Kubernetes, container, containers, Docker, Helm, Argo CD, GitOps, Terraform, Ansible, "
+            "Linux, pod, pods, cluster, namespace, deployment, CI/CD, API, microservices, AWS, Azure, "
+            "PostgreSQL, GitLab, GitHub Actions, Jenkins, Istio, Prometheus, Grafana, Red Hat"
+        ),
+        alias="STT_HOTWORDS",
+    )
     app_timezone: str = Field(default="Europe/Zurich", alias="APP_TIMEZONE")
     cors_origins: str = Field(default="", alias="CORS_ORIGINS")
     ollama_system_instruction: str | None = Field(default=None, alias="OLLAMA_SYSTEM_INSTRUCTION")
