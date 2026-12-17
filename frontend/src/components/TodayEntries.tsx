@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import TimeEntryRow from './TimeEntryRow';
 import ProjectBadge from './ProjectBadge';
 import type { EntryUpdatePayload, TimeEntry } from '../lib/types';
-import { formatCompactDuration, todayInZone } from '../lib/time';
+import { formatCompactDuration, localDateTimeValueForDayMinute, todayInZone, zonedLocalToUtcIso } from '../lib/time';
 
 interface TodayEntriesProps {
   day?: string;
@@ -139,29 +140,147 @@ function openRanges(ranges: MinuteRange[], start: number, end: number): MinuteRa
   return gaps;
 }
 
-function slotColumns(range: MinuteRange, start: number, slotCount: number): string {
-  const first = Math.max(0, Math.floor((range.start - start) / SLOT_MINUTES));
-  const last = Math.min(slotCount, Math.ceil((range.end - start) / SLOT_MINUTES));
-  return `${first + 1} / ${Math.max(first + 2, last + 1)}`;
+type TimelineMode = 'move' | 'resize-start' | 'resize-end';
+
+interface TimelineGesture {
+  entryId: number;
+  pointerId: number;
+  mode: TimelineMode;
+  startX: number;
+  laneWidth: number;
+  axisMinutes: number;
+  axisStart: number;
+  axisEnd: number;
+  originalStart: number;
+  originalEnd: number;
+  start: number;
+  end: number;
 }
 
-function DayTimeline({ groups }: { groups: AccountGroup[] }) {
+interface TimelineEntry {
+  entry: TimeEntry;
+  accountCode: string | null;
+  displayName: string;
+  start: number;
+  end: number;
+}
+
+function moveGestureTo(gesture: TimelineGesture, clientX: number): TimelineGesture {
+  const delta = Math.round((((clientX - gesture.startX) / gesture.laneWidth) * gesture.axisMinutes) / SLOT_MINUTES) * SLOT_MINUTES;
+  if (gesture.mode === 'move') {
+    const duration = gesture.originalEnd - gesture.originalStart;
+    const start = Math.max(gesture.axisStart, Math.min(gesture.axisEnd - duration, gesture.originalStart + delta));
+    return { ...gesture, start, end: start + duration };
+  }
+  if (gesture.mode === 'resize-start') {
+    const start = Math.max(gesture.axisStart, Math.min(gesture.originalEnd - SLOT_MINUTES, gesture.originalStart + delta));
+    return { ...gesture, start, end: gesture.originalEnd };
+  }
+  const end = Math.max(gesture.originalStart + SLOT_MINUTES, Math.min(gesture.axisEnd, gesture.originalEnd + delta));
+  return { ...gesture, start: gesture.originalStart, end };
+}
+
+function DayTimeline({
+  groups,
+  day,
+  timezone,
+  onUpdate
+}: {
+  groups: AccountGroup[];
+  day: string;
+  timezone: string;
+  onUpdate: (entryId: number, payload: EntryUpdatePayload) => Promise<void>;
+}) {
+  const [gesture, setGesture] = useState<TimelineGesture | null>(null);
   const allRanges = groups.flatMap((group) => group.ranges);
   const earliest = allRanges.length ? Math.min(...allRanges.map((range) => range.start)) : DEFAULT_DAY_START;
   const latest = allRanges.length ? Math.max(...allRanges.map((range) => range.end)) : DEFAULT_DAY_END;
-  const start = Math.max(0, Math.min(DEFAULT_DAY_START, Math.floor(earliest / 60) * 60));
-  const end = Math.min(24 * 60, Math.max(DEFAULT_DAY_END, Math.ceil(latest / 60) * 60));
+  const start = Math.max(0, Math.min(DEFAULT_DAY_START, Math.floor(earliest / 60) * 60 - 60));
+  const end = Math.min(24 * 60, Math.max(DEFAULT_DAY_END, Math.ceil(latest / 60) * 60 + 60));
   const slotCount = Math.max(1, Math.ceil((end - start) / SLOT_MINUTES));
-  const free = openRanges(allRanges, start, end);
-  const columns = `repeat(${slotCount}, minmax(0, 1fr))`;
   const ticks = Array.from({ length: Math.floor((end - start) / 60) + 1 }, (_, index) => start + index * 60);
+  const timelineEntries: TimelineEntry[] = groups.flatMap((group) =>
+    group.entries.flatMap((entry) => {
+      if (!entry.ended_at) return [];
+      const entryStart = minuteOnDay(entry.started_at, day, timezone);
+      const entryEnd = minuteOnDay(entry.ended_at, day, timezone, true);
+      return entryEnd > entryStart
+        ? [{ entry, accountCode: group.accountCode, displayName: group.displayName, start: entryStart, end: entryEnd }]
+        : [];
+    })
+  );
+  const displayedRanges = timelineEntries.map((item) =>
+    gesture?.entryId === item.entry.id
+      ? { start: gesture.start, end: gesture.end }
+      : { start: item.start, end: item.end }
+  );
+  const free = openRanges(displayedRanges.length ? displayedRanges : allRanges, start, end);
+
+  function beginGesture(
+    event: ReactPointerEvent<HTMLDivElement | HTMLSpanElement>,
+    item: TimelineEntry,
+    mode: TimelineMode
+  ) {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const block = event.currentTarget.closest<HTMLElement>('[data-entry-block]');
+    const lane = block?.closest<HTMLElement>('[data-timeline-track]');
+    const laneWidth = lane?.getBoundingClientRect().width ?? 0;
+    if (!block || laneWidth <= 0) return;
+    block.setPointerCapture(event.pointerId);
+    setGesture({
+      entryId: item.entry.id,
+      pointerId: event.pointerId,
+      mode,
+      startX: event.clientX,
+      laneWidth,
+      axisMinutes: end - start,
+      axisStart: start,
+      axisEnd: end,
+      originalStart: item.start,
+      originalEnd: item.end,
+      start: item.start,
+      end: item.end
+    });
+  }
+
+  function saveRange(entryId: number, rangeStart: number, rangeEnd: number) {
+    if (rangeStart >= rangeEnd) return;
+    void onUpdate(entryId, {
+      started_at: zonedLocalToUtcIso(localDateTimeValueForDayMinute(day, rangeStart), timezone),
+      ended_at: zonedLocalToUtcIso(localDateTimeValueForDayMinute(day, rangeEnd), timezone)
+    }).catch(() => undefined);
+  }
+
+  function handleKeyMove(event: ReactKeyboardEvent<HTMLDivElement>, item: TimelineEntry) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const delta = event.key === 'ArrowLeft' ? -SLOT_MINUTES : SLOT_MINUTES;
+    if (event.shiftKey) {
+      saveRange(item.entry.id, item.start, Math.max(item.start + SLOT_MINUTES, Math.min(end, item.end + delta)));
+    } else {
+      const duration = item.end - item.start;
+      const nextStart = Math.max(start, Math.min(end - duration, item.start + delta));
+      saveRange(item.entry.id, nextStart, nextStart + duration);
+    }
+  }
+
+  const gridLines = Array.from({ length: slotCount + 1 }, (_, index) => (
+    <span
+      key={index}
+      aria-hidden="true"
+      className={`pointer-events-none absolute inset-y-0 border-l ${index % 4 === 0 ? 'border-line/80' : 'border-line/30'}`}
+      style={{ left: `${(index / slotCount) * 100}%` }}
+    />
+  ));
 
   return (
     <section className="rounded-lg border border-line bg-surface p-4 sm:p-5" aria-label="Day schedule">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <h3 className="font-semibold text-text">Day schedule</h3>
-          <p className="mt-1 text-sm text-muted">One lane per account number; bookings are placed in local time.</p>
+          <p className="mt-1 text-sm text-muted">Drag a block to move it or either edge to resize it. Changes snap to 15 minutes.</p>
         </div>
         <p className="font-mono text-xs text-muted">{formatMinute(start)}–{formatMinute(end)}</p>
       </div>
@@ -169,7 +288,7 @@ function DayTimeline({ groups }: { groups: AccountGroup[] }) {
       <div className="mt-5 overflow-x-auto pb-2">
         <div className="min-w-[42rem]">
           <div className="grid grid-cols-[9rem_minmax(0,1fr)] items-end gap-3">
-            <span className="label">Account</span>
+            <span className="label">Account · duration</span>
             <div className="relative h-6 text-[11px] text-muted">
               {ticks.map((tick) => {
                 const position = ((tick - start) / (end - start)) * 100;
@@ -188,62 +307,92 @@ function DayTimeline({ groups }: { groups: AccountGroup[] }) {
           </div>
 
           <div className="mt-2 space-y-2">
-            {groups.map((group) => (
-              <div key={group.key} className="grid grid-cols-[9rem_minmax(0,1fr)] items-center gap-3">
-                <div className="min-w-0">
-                  <p className="truncate font-mono text-xs font-medium text-text" title={group.accountCode ?? group.displayName}>
-                    {group.accountCode ?? 'Unassigned'}
-                  </p>
-                  <p className="truncate text-[11px] text-muted" title={group.displayName}>{group.displayName}</p>
-                </div>
-                <div className="grid h-9 overflow-hidden rounded bg-ink" style={{ gridTemplateColumns: columns }}>
-                  {Array.from({ length: slotCount }, (_, index) => (
-                    <span
-                      key={index}
-                      aria-hidden="true"
-                      className={`row-start-1 border-l ${index % 4 === 0 ? 'border-line/80' : 'border-line/30'}`}
-                      style={{ gridColumn: `${index + 1}`, gridRow: 1 }}
-                    />
-                  ))}
-                  {group.ranges.map((range, index) => {
-                    const clipped = { start: Math.max(start, range.start), end: Math.min(end, range.end) };
-                    const label = `${rangeLabel(clipped)} · ${group.accountCode ?? group.displayName}`;
-                    return clipped.end > clipped.start ? (
-                      <span
-                        key={`${range.start}-${range.end}-${index}`}
-                        className="z-10 my-1 min-w-0 overflow-hidden rounded border border-accent/70 bg-accent/75 px-1 text-center text-[10px] leading-6 text-ink"
-                        style={{ gridColumn: slotColumns(clipped, start, slotCount), gridRow: 1 }}
-                        title={label}
-                        aria-label={label}
+            {timelineEntries.map((item) => {
+              const preview = gesture?.entryId === item.entry.id ? gesture : null;
+              const blockStart = preview?.start ?? item.start;
+              const blockEnd = preview?.end ?? item.end;
+              const visibleStart = Math.max(start, blockStart);
+              const visibleEnd = Math.min(end, blockEnd);
+              const duration = Math.max(0, blockEnd - blockStart);
+              const durationLabel = formatCompactDuration(duration * 60);
+              const label = `${rangeLabel({ start: blockStart, end: blockEnd })} · ${durationLabel} · ${item.accountCode ?? item.displayName}`;
+              const left = ((visibleStart - start) / (end - start)) * 100;
+              const width = ((visibleEnd - visibleStart) / (end - start)) * 100;
+              return (
+                <div key={item.entry.id} className="grid grid-cols-[9rem_minmax(0,1fr)] items-center gap-3">
+                  <div className="min-w-0">
+                    <p className="truncate font-mono text-xs font-medium text-text" title={item.accountCode ?? item.displayName}>
+                      {item.accountCode ?? 'Unassigned'}
+                    </p>
+                    <p className="truncate text-[11px] text-muted" title={`${item.displayName} · ${durationLabel}`}>
+                      {durationLabel} · {item.displayName}
+                    </p>
+                  </div>
+                  <div data-timeline-track="true" className="relative h-9 rounded bg-ink">
+                    {gridLines}
+                    {visibleEnd > visibleStart ? (
+                      <div
+                        data-entry-block="true"
+                        role="group"
+                        tabIndex={0}
+                        aria-label={`${item.displayName}, ${rangeLabel({ start: blockStart, end: blockEnd })}, ${durationLabel}. Drag to move; use arrow keys to adjust in 15-minute increments.`}
+                        title={`${label} · drag to move · drag either edge to resize`}
+                        className={`group absolute top-1 z-10 h-7 min-w-0 rounded border border-accent bg-accent/75 text-center text-[10px] leading-6 text-ink outline-none hover:bg-accent focus:ring-2 focus:ring-accent/50 ${preview ? 'cursor-grabbing' : 'cursor-grab'}`}
+                        style={{ left: `${left}%`, width: `${width}%`, touchAction: 'none', userSelect: 'none' }}
+                        onPointerDown={(event) => beginGesture(event, item, 'move')}
+                        onPointerMove={(event) => {
+                          if (gesture?.entryId === item.entry.id && gesture.pointerId === event.pointerId) {
+                            setGesture(moveGestureTo(gesture, event.clientX));
+                          }
+                        }}
+                        onPointerUp={(event) => {
+                          if (gesture?.entryId !== item.entry.id || gesture.pointerId !== event.pointerId) return;
+                          const finalGesture = moveGestureTo(gesture, event.clientX);
+                          setGesture(null);
+                          if (finalGesture.start !== item.start || finalGesture.end !== item.end) {
+                            saveRange(item.entry.id, finalGesture.start, finalGesture.end);
+                          }
+                        }}
+                        onPointerCancel={() => setGesture(null)}
+                        onKeyDown={(event) => handleKeyMove(event, item)}
                       >
-                        {clipped.end - clipped.start >= 90 ? rangeLabel(clipped) : ''}
-                      </span>
-                    ) : null;
-                  })}
+                        {duration >= 45 ? rangeLabel({ start: blockStart, end: blockEnd }) : ''}
+                        <span
+                          aria-hidden="true"
+                          title="Resize start time"
+                          className="absolute inset-y-0 left-0 w-1.5 cursor-ew-resize rounded-l bg-accent opacity-0 group-hover:opacity-100 group-focus:opacity-100"
+                          onPointerDown={(event) => beginGesture(event, item, 'resize-start')}
+                        />
+                        <span
+                          aria-hidden="true"
+                          title="Resize end time"
+                          className="absolute inset-y-0 right-0 w-1.5 cursor-ew-resize rounded-r bg-accent opacity-0 group-hover:opacity-100 group-focus:opacity-100"
+                          onPointerDown={(event) => beginGesture(event, item, 'resize-end')}
+                        />
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
 
             <div className="grid grid-cols-[9rem_minmax(0,1fr)] items-center gap-3 border-t border-line/70 pt-2">
               <p className="text-xs font-medium text-accent">Open slots</p>
-              <div className="grid h-8 overflow-hidden rounded bg-ink" style={{ gridTemplateColumns: columns }}>
-                {Array.from({ length: slotCount }, (_, index) => (
-                  <span
-                    key={index}
-                    aria-hidden="true"
-                    className={`row-start-1 border-l ${index % 4 === 0 ? 'border-line/80' : 'border-line/30'}`}
-                    style={{ gridColumn: `${index + 1}`, gridRow: 1 }}
-                  />
-                ))}
-                {free.map((range) => (
-                  <span
-                    key={`${range.start}-${range.end}`}
-                    className="z-10 my-1 min-w-0 overflow-hidden rounded border border-dashed border-accent/70 bg-accent/15"
-                    style={{ gridColumn: slotColumns(range, start, slotCount), gridRow: 1 }}
-                    title={`${rangeLabel(range)} available`}
-                    aria-label={`${rangeLabel(range)} available`}
-                  />
-                ))}
+              <div className="relative h-8 overflow-hidden rounded bg-ink">
+                {gridLines}
+                {free.map((range) => {
+                  const left = ((range.start - start) / (end - start)) * 100;
+                  const width = ((range.end - range.start) / (end - start)) * 100;
+                  return (
+                    <span
+                      key={`${range.start}-${range.end}`}
+                      className="absolute inset-y-1 z-10 rounded border border-dashed border-accent/70 bg-accent/15"
+                      style={{ left: `${left}%`, width: `${width}%` }}
+                      title={`${rangeLabel(range)} available`}
+                      aria-label={`${rangeLabel(range)} available`}
+                    />
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -359,7 +508,7 @@ export default function TodayEntries({
         </div>
       )}
 
-      <DayTimeline groups={groups} />
+      <DayTimeline groups={groups} day={day} timezone={timezone} onUpdate={onUpdate} />
     </section>
   );
 }

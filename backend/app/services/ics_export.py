@@ -11,12 +11,12 @@ from icalendar import Calendar, Event, Timezone
 
 from app.models.time_entry import TimeEntry
 
-INTERNAL_TAG_PATTERN = re.compile(r"\[(?:P|T)\d{8}\]")
+TIME_SPAN_TAG_PATTERN = re.compile(r"\[T\d{8}\]")
 TITLE_LINE_PATTERN = re.compile(r"^\s*\[TITLE\]\s*(.*)$", re.IGNORECASE)
 
 
 def _clean_booking_text(value: str) -> str:
-    cleaned = INTERNAL_TAG_PATTERN.sub("", value)
+    cleaned = TIME_SPAN_TAG_PATTERN.sub("", value)
     cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
     cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned)
     return cleaned.strip()

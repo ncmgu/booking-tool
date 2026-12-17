@@ -15,7 +15,6 @@ from app.services.projects import get_or_create_project, mark_project_used
 
 ROUNDING_SLOT_SECONDS = 15 * 60
 TIME_SPAN_TAG_PATTERN = re.compile(r"\[T\d{8}\]")
-BREAK_TAG_PATTERN = re.compile(r"\[P\d{8}\]")
 
 
 class TimeEntryError(ValueError):
@@ -74,7 +73,6 @@ def clean_final_text(value: str) -> str:
     lines: list[str] = []
     for line in value.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         cleaned = TIME_SPAN_TAG_PATTERN.sub("", line)
-        cleaned = BREAK_TAG_PATTERN.sub("", cleaned)
         cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
         cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned)
         lines.append(cleaned.strip())

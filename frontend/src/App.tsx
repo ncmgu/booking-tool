@@ -4,7 +4,6 @@ import ExportBar from './components/ExportBar';
 import KeyboardShortcuts from './components/KeyboardShortcuts';
 import OllamaStatus from './components/OllamaStatus';
 import SystemPromptPanel from './components/SystemPromptPanel';
-import SpeechEntryPanel from './components/SpeechEntryPanel';
 import TimerPanel from './components/TimerPanel';
 import TodayEntries from './components/TodayEntries';
 import {
@@ -260,24 +259,6 @@ export default function App() {
     }
   }
 
-  async function handleSpeechEntry(payload: ManualEntryPayload): Promise<boolean> {
-    setIsBusy(true);
-    setNotice(null);
-    try {
-      const created = await runWithOverlapConfirmation((confirmOverlap) =>
-        createManualEntry({ ...payload, confirm_overlap: confirmOverlap })
-      );
-      await refreshEntries();
-      void generateForEntry(created.id, created.rough_notes);
-      return true;
-    } catch (error) {
-      setNotice(errorMessage(error));
-      return false;
-    } finally {
-      setIsBusy(false);
-    }
-  }
-
   async function handleUpdate(entryId: number, payload: EntryUpdatePayload) {
     setNotice(null);
     try {
@@ -475,13 +456,6 @@ export default function App() {
           onStop={handleStop}
           onDiscard={handleDiscard}
           onManualEntry={handleManualEntry}
-        />
-
-        <SpeechEntryPanel
-          timezone={timezone}
-          isBusy={isBusy}
-          roughNoteSuggestions={roughNoteSuggestions}
-          onCreateEntry={handleSpeechEntry}
         />
 
         {entriesQuery.isLoading ? (

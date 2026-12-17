@@ -168,6 +168,9 @@ class OllamaService:
         raw_generated, data = await self._post_chat(system_content=system_content, user_content=user_content)
         generated = self._extract_json_text(raw_generated)
         cleaned = self._remove_forbidden_terms(self._clean_response(generated), forbidden_terms)
+        # Break tags are supplied as masked bracketed text above. Strip any tags
+        # the model invents before restoring the exact tags from the rough notes.
+        cleaned = BREAK_TAG_PATTERN.sub("", cleaned)
         cleaned = self._restore_bracketed_text(cleaned, bracketed_text)
         cleaned = self._remove_metadata_tags(cleaned)
         cleaned = self._ensure_bracketed_text_present(cleaned, bracketed_text)
@@ -407,7 +410,7 @@ class OllamaService:
         bracketed_text: list[str] = []
 
         def replace(match: re.Match[str]) -> str:
-            if TIME_SPAN_TAG_PATTERN.fullmatch(match.group(0)) or BREAK_TAG_PATTERN.fullmatch(match.group(0)):
+            if TIME_SPAN_TAG_PATTERN.fullmatch(match.group(0)):
                 return ""
             placeholder = f"__KEEP_TAG_{len(bracketed_text)}__"
             bracketed_text.append(match.group(0))
@@ -427,7 +430,6 @@ class OllamaService:
         lines: list[str] = []
         for line in value.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
             cleaned = TIME_SPAN_TAG_PATTERN.sub("", line)
-            cleaned = BREAK_TAG_PATTERN.sub("", cleaned)
             cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
             cleaned = re.sub(r"\s+([.,;:])", r"\1", cleaned)
             lines.append(cleaned.strip())
